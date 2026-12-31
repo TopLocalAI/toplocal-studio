@@ -14,7 +14,7 @@ from PIL import Image
 from .. import catalog, config, system, uploads
 from ..i18n import tr
 from ..jobs import Job, JobFailed
-from . import sdcpp
+from . import llm, sdcpp
 
 ASPECTS = {  # ~1 MP, multiples of 16
     "1:1": (1024, 1024), "4:3": (1152, 864), "3:4": (864, 1152),
@@ -168,6 +168,8 @@ async def generate(job: Job) -> dict:
     job.title = text[:16]
     job.params = {**p, "seed": seed, "model": model_id}
     out = job.dir / "image.png"
+    if klein:  # klein misreads French: "un chat sur un toit" came out as people chatting on a roof
+        text = await llm.french_to_english(job, text)
     if config.DIFFUSION_ENGINE == "sdcpp" or qwen:
         steps = 4 if klein else 8
         if qwen:
@@ -222,6 +224,8 @@ async def edit(job: Job) -> dict:
                                     multiple=32 if qwen else 16)
     refs = _prepare_references(p.get("references"), job.dir) if flux3 else []
     out = job.dir / "image.png"
+    if model_id in KLEIN:
+        text = await llm.french_to_english(job, text)
     if config.DIFFUSION_ENGINE == "sdcpp" or qwen:
         if flux3:
             ref_args = [arg for img in (src, *refs) for arg in ("-r", img)]

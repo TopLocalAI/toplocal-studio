@@ -17,7 +17,7 @@ LYRICS_SYSTEM = (
 _FRENCH_EXPLICIT = re.compile(r"法语|\bfrench\b|\bfran[cç]ais\b", re.IGNORECASE)
 _FRENCH_ACCENTS = re.compile(r"[àâäæçéèêëîïôœùûüÿÀÂÄÆÇÉÈÊËÎÏÔŒÙÛÜŸ]")
 _FRENCH_WORDS = re.compile(
-    r"\b(?:le|la|les|un|une|des|du|de|et|est|sont|dans|avec|sous|pas|plus|"
+    r"\b(?:le|la|les|un|une|des|du|de|et|est|sont|dans|avec|sous|sur|pas|plus|"
     r"je|tu|il|elle|nous|vous|ils|elles|mon|ma|mes|tes|ses|notre|votre|"
     r"qui|que|quoi|mais|où|comme|tout|tous|toute|toutes|cette|ces|aux|au|ce|se|"
     r"ne|suis|sommes|êtes|avoir|être|faire|cœur|coeur|amour|nuit|jour|vie|chanson|"
@@ -155,6 +155,29 @@ MUSIC_SYSTEM = (
     "你是音乐制作助手。把用户对歌曲的简单描述扩写得更具体：情绪、节奏、乐器、人声和段落起伏，"
     "40 到 80 字。使用和用户相同的语言。只输出描述本身，不要写歌词，不要解释。"
 )
+
+
+_QUOTED = re.compile(r"«\s*(.+?)\s*»|“(.+?)”|\"(.+?)\"")
+TRANSLATE_SYSTEM = (
+    "You translate prompts for an image model from French to English. Translate everything faithfully and add "
+    "nothing. Copy text inside quotation marks unchanged, in its original language, inside double quotes. "
+    "Output only the translation."
+)
+
+
+async def french_to_english(job: Job, text: str) -> str:
+    """Translate a French picture prompt; returns `text` when it is not French or the writer cannot help."""
+    if detect_language(text, lyrics=True) != "fr" or not catalog.installed("llm.writer"):
+        return text
+    try:
+        out = await complete(job, TRANSLATE_SYSTEM, text, max_tokens=400, temperature=0.1, seed=1)
+    except (JobFailed, RuntimeError):
+        return text
+    out = " ".join(out.split())
+    quoted = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(text)]
+    if not out or len(out) > 3 * len(text) + 40 or any(q not in out for q in quoted):
+        return text
+    return out
 
 
 async def enhance(job: Job) -> dict:

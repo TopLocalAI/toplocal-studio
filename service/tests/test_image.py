@@ -469,3 +469,28 @@ def test_flux3_edit_hd_keeps_references_within_1mp_and_retries_blank(env_dirs, m
     assert first_kw["expected"] == pytest.approx(20.0 * image.HD_TIME)
     assert "--diffusion-fa" not in retry_args and "--attn-scale" in retry_args
     assert retry_args.count("-r") == 2 and retry_kw["steps"] == 8
+
+
+def test_french_prompts_are_translated_for_klein(monkeypatch):
+    from localai_service.engines import llm
+
+    answers = []
+
+    async def fake_complete(job, system, user, **kwargs):
+        answers.append(user)
+        return reply
+
+    monkeypatch.setattr(llm, "complete", fake_complete)
+    monkeypatch.setattr(catalog, "installed", lambda mid: True)
+    run = lambda text: asyncio.run(llm.french_to_english(None, text))
+    reply = "a cat on a roof"
+    assert run("un chat sur un toit") == "a cat on a roof"
+    assert run("a cat on a roof") == "a cat on a roof" and run("屋顶上的猫") == "屋顶上的猫"
+    assert len(answers) == 1
+    poster = "Affiche avec le titre « NUIT D'ABIDJAN » et une ville"
+    reply = 'Poster with the title "ABIDJAN NIGHT" and a city'
+    assert run(poster) == poster
+    reply = 'Poster with the title "NUIT D\'ABIDJAN" and a city'
+    assert run(poster) == reply
+    monkeypatch.setattr(catalog, "installed", lambda mid: False)
+    assert run(poster) == poster
