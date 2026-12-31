@@ -180,24 +180,65 @@ _POLISH_LANGUAGE = {"fr": "Write in natural, correct French only.", "en": "Write
 
 _QUOTED = re.compile(r"«\s*(.+?)\s*»|“(.+?)”|\"(.+?)\"")
 TRANSLATE_SYSTEM = (
-    "You translate prompts for an image model from French to English. Translate everything faithfully and add "
-    "nothing. Copy text inside quotation marks unchanged, in its original language, inside double quotes. "
+    "You translate prompts for an image model from {language} to English. Translate everything faithfully and add "
+    "nothing. Name places so that they cannot be mistaken for an object: 'plateau de télévision' is 'television "
+    "studio', not 'TV set'. Copy text inside quotation marks unchanged, in its original language, inside double quotes. "
     "Output only the translation."
 )
 
 
 async def french_to_english(job: Job, text: str) -> str:
     """Translate a French picture prompt; returns `text` when it is not French or the writer cannot help."""
-    if detect_language(text, lyrics=True) != "fr" or not catalog.installed("llm.writer"):
+    return await to_english(job, text, {"fr": "French"})
+
+
+async def to_english(job: Job, text: str, languages: dict | None = None) -> str:
+    """Translate a French or Chinese picture prompt, or return it unchanged like french_to_english."""
+    language = (languages or {"fr": "French", "zh": "Chinese"}).get(detect_language(text, lyrics=True))
+    if language is None or not catalog.installed("llm.writer"):
         return text
     try:
-        out = await complete(job, TRANSLATE_SYSTEM, text, max_tokens=400, temperature=0.1, seed=1)
+        out = await complete(job, TRANSLATE_SYSTEM.replace("{language}", language), text, max_tokens=400, temperature=0.1, seed=1)
     except (JobFailed, RuntimeError):
         return text
     out = " ".join(out.split())
     quoted = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(text)]
     if not out or len(out) > 3 * len(text) + 40 or any(q not in out for q in quoted):
         return text
+    return out
+
+
+# FLUX 3 often returns the photo untouched for a bare scene ("the same woman in a night market"). An explicit
+# "Replace the entire background with ..." worked in 34 of 34 test images, so requests are rewritten first.
+EDIT_SYSTEM = (
+    "You turn a user's request about a photo into one clear English editing instruction for an image editor. "
+    "If the request names a place, scene, weather, season or time of day, start with 'Replace the entire background with' and describe that place in a few concrete words, then add the other changes asked for, including clothes, posture and action. "
+    "A request about clothes, hair, objects, people, text or colors names no place: then never replace the background, only state the change and end with 'Leave everything else unchanged.' "
+    "Keep every detail the user gave and add no other change. Keep references such as 'image 1' and 'image 2'. "
+    "Copy text inside quotation marks unchanged, inside double quotes. Output only the instruction.\n"
+    "Examples:\n"
+    "La même femme dans une bibliothèque -> Replace the entire background with a library full of bookshelves. The same woman is now inside the library.\n"
+    "他穿着西装在机场 -> Replace the entire background with an airport terminal. The man now wears a suit.\n"
+    "Sur un plateau de télévision -> Replace the entire background with a television studio with cameras and spotlights.\n"
+    "把头发换成金色 -> Change the hair to blonde. Leave everything else unchanged.\n"
+    "Debout sous la pluie, avec un parapluie -> Replace the entire background with a rainy street, with rain falling. The person is standing and holding an umbrella.\n"
+    "Avec un chapeau rouge -> Add a red hat to the person. Leave everything else unchanged.\n"
+    "图1的人穿上图2的外套 -> The person in image 1 now wears the coat from image 2. Leave everything else unchanged."
+)
+
+
+async def edit_instruction(job: Job, text: str) -> str:
+    """Rewrite a photo edit request as an explicit English instruction; "" when the writer cannot do it safely."""
+    if len(text) > 400 or not catalog.installed("llm.writer"):
+        return ""
+    try:
+        out = await complete(job, EDIT_SYSTEM, text, max_tokens=300, temperature=0.1, seed=1)
+    except (JobFailed, RuntimeError):
+        return ""
+    out = " ".join(out.split())
+    quoted = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(text)]
+    if not out or len(out) > 3 * len(text) + 400 or any(q not in out for q in quoted) or _HAN.search(_QUOTED.sub("", out)):
+        return ""
     return out
 
 

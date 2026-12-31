@@ -167,19 +167,21 @@ MODELS.append(QWEN_EDIT)
 FLUX3_NOTE = ("FLUX Kommunity 许可证：年收入低于 500 万美元的个人和公司可以商用生成的作品；公开发布前请自行审核内容，并按当地法律标注 AI 生成。This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc.")
 _FLUX3 = {"id": "image.flux3", "short": "FLUX 3", "module": "image", "name": "FLUX 3 Image Klein", "license": "FLUX Kommunity License",
           "licenseUrl": "https://huggingface.co/black-forest-labs/flux-3-image-klein", "licenseNote": FLUX3_NOTE}
+# The writer model rewrites each request first (llm.edit_instruction): without it scene changes often do nothing.
+_WRITER_FILE = "llm/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
 # Best editor in the 20-image identity comparison: ArcFace 0.83 at 8 steps, 0.77 for Qwen Edit, 0.63 for klein 9B.
 if config.DIFFUSION_ENGINE == "mlx":
     MODELS.append(_FLUX3 | {
-        "engine": "mflux", "sources": [{"repo": "mflux-community/flux-3-image-klein-mflux-q4", "exclude": r"\.(png|jpg)$", "dest": "image/mlx/flux3-klein-q4"}],
-        "files": ["image/mlx/flux3-klein-q4/transformer"], "sizeBytes": int(5.0 * GB)})
+        "engine": "mflux", "sources": [{"repo": "mflux-community/flux-3-image-klein-mflux-q4", "exclude": r"\.(png|jpg)$", "dest": "image/mlx/flux3-klein-q4"}, _WRITER_GGUF],
+        "files": ["image/mlx/flux3-klein-q4/transformer", _WRITER_FILE], "sizeBytes": int(7.3 * GB)})
 else:
     MODELS += [_FLUX3 | {
         "engine": "stable-diffusion.cpp",
         "sources": [{"repo": "unsloth/flux-3-image-klein-GGUF", "include": r"^flux-3-image-klein-Q8_0\.gguf$", "dest": "image/sdcpp/flux3"},
-                    {"repo": "Qwen/Qwen3-VL-4B-Instruct-GGUF", "include": r"^Qwen3VL-4B-Instruct-Q4_K_M\.gguf$", "dest": "image/sdcpp/flux3"}, _FLUX2_VAE],
+                    {"repo": "Qwen/Qwen3-VL-4B-Instruct-GGUF", "include": r"^Qwen3VL-4B-Instruct-Q4_K_M\.gguf$", "dest": "image/sdcpp/flux3"}, _FLUX2_VAE, _WRITER_GGUF],
         "parts": {"diffusion": "image/sdcpp/flux3/flux-3-image-klein-Q8_0.gguf", "llm": "image/sdcpp/flux3/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
-                  "vae": "image/sdcpp/vae-flux2/flux2-vae.safetensors"},
-        "sizeBytes": 8_926_000_000},
+                  "vae": "image/sdcpp/vae-flux2/flux2-vae.safetensors", "writer": _WRITER_FILE},
+        "sizeBytes": 11_423_000_000},
         # Small video model for graphics cards with about 10 GB: peaked at 8–9 GB for 5 s at 480p. No sound.
         {"id": "video.wan5b", "short": "Wan2.2 5B", "module": "video", "name": "Wan2.2 5B Turbo", "engine": "stable-diffusion.cpp",
          "sources": [{"repo": "QuantStack/Wan2.2-TI2V-5B-GGUF", "include": r"^Wan2\.2-TI2V-5B-Q8_0\.gguf$", "dest": "video/wan2.2-5b"},

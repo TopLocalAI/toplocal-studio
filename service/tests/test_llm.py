@@ -146,3 +146,45 @@ def test_polish_keeps_the_users_language(env_dirs, monkeypatch):
     calls.clear()
     out = asyncio.run(llm.enhance(Job(module="shared", task="enhance", params={"target": "image", "text": "雨中的市场"})))
     assert calls == [llm.IMAGE_SYSTEM] and "摊位" in out["text"]
+
+
+def test_to_english_covers_chinese_but_the_french_helper_does_not(env_dirs, monkeypatch):
+    from localai_service.engines import llm
+    from localai_service.jobs import Job
+
+    systems = []
+
+    async def fake(job, system, user, **kwargs):
+        systems.append(system)
+        return 'A sign reading "山海书店" in a night market'
+
+    monkeypatch.setattr(llm, "complete", fake)
+    monkeypatch.setattr(llm.catalog, "installed", lambda mid: True)
+    job, zh = Job(module="image", task="edit", params={}), "夜市里的招牌写着“山海书店”"
+    assert asyncio.run(llm.french_to_english(job, zh)) == zh and not systems
+    assert asyncio.run(llm.to_english(job, zh)).startswith("A sign") and "from Chinese to English" in systems[0]
+    assert asyncio.run(llm.to_english(job, "a night market")) == "a night market" and len(systems) == 1
+
+
+def test_edit_instruction_falls_back_when_the_answer_is_unsafe(env_dirs, monkeypatch):
+    from localai_service.engines import llm
+    from localai_service.jobs import Job
+
+    answer = ['Change the sign to "山海书店". Leave everything else unchanged.']
+
+    async def fake(job, system, user, **kwargs):
+        return answer[0]
+
+    monkeypatch.setattr(llm, "complete", fake)
+    monkeypatch.setattr(llm.catalog, "installed", lambda mid: True)
+    job, zh = Job(module="image", task="edit", params={}), "招牌改成“山海书店”"
+    ask = lambda text: asyncio.run(llm.edit_instruction(job, text))
+    assert ask(zh) == answer[0]
+    answer[0] = "Change the sign."  # lost the quoted words
+    assert ask(zh) == ""
+    answer[0] = "Replace the background with a 夜市"  # Chinese left over
+    assert ask("夜市") == ""
+    answer[0] = "Replace the entire background with a night market."
+    assert ask("夜市") == answer[0] and ask("x" * 401) == ""
+    monkeypatch.setattr(llm.catalog, "installed", lambda mid: False)
+    assert ask("夜市") == ""

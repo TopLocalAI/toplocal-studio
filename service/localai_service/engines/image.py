@@ -98,6 +98,9 @@ QWEN_SIGMAS = "1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,
 QWEN_EDIT = "image.qwenedit"  # stable-diffusion.cpp on every platform, like QWEN
 FLUX3 = "image.flux3"
 MAX_REFERENCES = 3
+# Used when llm.edit_instruction cannot rewrite the request; without it FLUX 3 may return the photo untouched.
+FLUX3_EDIT = ("Change the picture so that it shows this: {text}. The new picture must look clearly different from the "
+              "original. Keep the face and identity exactly the same.")
 
 
 def _prepare_references(raw_refs, dest_dir) -> list:
@@ -226,6 +229,14 @@ async def edit(job: Job) -> dict:
     out = job.dir / "image.png"
     if model_id in KLEIN:
         text = await llm.french_to_english(job, text)
+    if flux3:
+        instruction = await llm.edit_instruction(job, text)
+        if instruction:
+            # Only for a new scene: next to "make her older" or "blue eyes" it would cancel the edit.
+            keep = " Keep the person's face, hair and identity exactly the same."
+            text = instruction + (keep if instruction.startswith("Replace the entire background") else "")
+        else:
+            text = FLUX3_EDIT.replace("{text}", (await llm.to_english(job, text)).rstrip(" .。"))
     if config.DIFFUSION_ENGINE == "sdcpp" or qwen:
         if flux3:
             ref_args = [arg for img in (src, *refs) for arg in ("-r", img)]

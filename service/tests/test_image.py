@@ -254,7 +254,7 @@ def test_flux3_edit_sdcpp_command_and_references(env_dirs, monkeypatch, ref_coun
         "--offload-to-cpu",
         "-W", "640", "-H", "960",
         "-s", "42",
-        "-p", "换上外套",
+        "-p", image.FLUX3_EDIT.replace("{text}", "换上外套"),
         "-o", str(job.dir / "image.png"),
     ]
     assert kwargs["steps"] == 8
@@ -277,6 +277,15 @@ def test_flux3_edit_mlx_command_and_references(env_dirs, monkeypatch, ref_count,
     monkeypatch.setattr(config, "DIFFUSION_ENGINE", "mlx")
     monkeypatch.setattr(system, "memory_gb", lambda: 32)
     monkeypatch.setattr(catalog, "task_model", lambda task, req, mem: "image.flux3")
+
+    async def untranslated(job, text):
+        return text
+
+    async def no_rewrite(job, text):
+        return ""
+
+    monkeypatch.setattr(image.llm, "to_english", untranslated)
+    monkeypatch.setattr(image.llm, "edit_instruction", no_rewrite)
     monkeypatch.setattr(catalog, "installed", lambda mid: True)
     flux3_dir = env_dirs["models"] / "image" / "mlx" / "flux3-klein-q4"
     transformer = flux3_dir / "transformer"
@@ -307,7 +316,7 @@ def test_flux3_edit_mlx_command_and_references(env_dirs, monkeypatch, ref_count,
         *[str(c) for c in config.engine_cmd("mflux-generate-flux3-edit")],
         "--model", str(flux3_dir),
         "--image-paths", *expected_paths,
-        "--prompt", "穿上第2张图的外套",
+        "--prompt", image.FLUX3_EDIT.replace("{text}", "穿上第2张图的外套"),
         "--width", "768",
         "--height", "512",
         "--steps", "8",
@@ -494,3 +503,35 @@ def test_french_prompts_are_translated_for_klein(monkeypatch):
     assert run(poster) == reply
     monkeypatch.setattr(catalog, "installed", lambda mid: False)
     assert run(poster) == poster
+
+
+def test_flux3_edit_translates_french_and_asks_for_a_visible_change(env_dirs, monkeypatch):
+    """A bare French scene ("la même femme dans un marché") used to return the photo untouched."""
+    seen = []
+    async def translate(job, text):
+        seen.append(text)
+        return "The same woman in a market."
+    async def capture(job, cmd, out, **_):
+        seen.append(str(cmd[cmd.index("-p") + 1]))
+        out.write_bytes(b"x")
+    monkeypatch.setattr(config, "DIFFUSION_ENGINE", "sdcpp")
+    monkeypatch.setattr(catalog, "task_model", lambda *a: "image.flux3")
+    monkeypatch.setattr(catalog, "installed", lambda mid: True)
+    monkeypatch.setattr(catalog, "part", lambda mid, k: env_dirs["models"] / k)
+    monkeypatch.setattr(image.uploads, "resolve", lambda ref: ref)
+    monkeypatch.setattr(image, "_prepare_source", lambda *a, **k: (720, 1280))
+    rewritten = [""]
+    async def rewrite(job, text):
+        return rewritten[0]
+    monkeypatch.setattr(image.llm, "edit_instruction", rewrite)
+    monkeypatch.setattr(image.llm, "to_english", translate)
+    monkeypatch.setattr(image, "_run_sdcpp_checked", capture)
+    asyncio.run(image.edit(Job(module="image", task="edit", params={"text": "La même femme dans un marché", "source": "x"})))
+    assert seen[0] == "La même femme dans un marché"  # no writer: translated and wrapped
+    assert "shows this: The same woman in a market. The new picture must look clearly different" in seen[1]
+    rewritten[0] = "Replace the entire background with a market."
+    asyncio.run(image.edit(Job(module="image", task="edit", params={"text": "La même femme dans un marché", "source": "x"})))
+    assert seen[-1] == "Replace the entire background with a market. Keep the person's face, hair and identity exactly the same."
+    rewritten[0] = "Make the woman look older. Leave everything else unchanged."
+    asyncio.run(image.edit(Job(module="image", task="edit", params={"text": "Rends-la plus âgée", "source": "x"})))
+    assert seen[-1] == rewritten[0]
