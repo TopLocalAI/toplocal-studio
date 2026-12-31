@@ -61,7 +61,6 @@ FR: dict[str, str] = {
     "YuE2 3B（中文精唱）": "YuE2 3B (chant chinois)",
     "SenseVoice Small（极速识别）": "SenseVoice Small (ultra-rapide)",
     "Kokoro 82M（快速配音）": "Kokoro 82M (voix off rapide)",
-    "LTX-2.5 Distilled（实验）": "LTX-2.5 Distilled (expérimental)",
     "CC BY-NC 4.0（仅限非商用）": "CC BY-NC 4.0 (usage non commercial uniquement)",
     "YuE2 采用 CC BY-NC 4.0：仅限非商业用途，生成的歌曲请勿用于商业目的。":
         "YuE2 est sous licence CC BY-NC 4.0 : usage non commercial uniquement. N'utilisez pas les chansons générées à des fins commerciales.",
