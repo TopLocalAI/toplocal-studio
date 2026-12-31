@@ -7,8 +7,9 @@
     "note": "The portable build picks CPU code at run time, so it also runs on CPUs without AVX-512."
   },
   "silero_vad": {
-    "url": "https://raw.githubusercontent.com/0xShug0/audio.cpp/v0.9.9/assets/framework/models/silero_vad/silero_vad_16k.safetensors",
-    "sha256": "d7fb67a5b4de0414a0178270ee81439b9e3067c883c304aa758c247d50ffd79d"
+    "url": "https://raw.githubusercontent.com/0xShug0/audio.cpp/v0.8.2/assets/framework/models/silero_vad/silero_vad_16k.safetensors",
+    "sha256": "c59271c284ae9c8335d795d60e0bfdb71aaaceec578d9bd9ffc1b8153c319ea1",
+    "note": "Kept from v0.8.2 on purpose, on macOS too: the v0.9.9 weights miss a third of the sung lines (Chinese lyrics 0.53 instead of 0.72)."
   },
   "llama": {
     "version": "b11155",

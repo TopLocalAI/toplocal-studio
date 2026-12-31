@@ -67,9 +67,14 @@ keep() {  # keep <built file> <cache path>
   [ -f "$CACHE/$2" ] || { echo "missing engine: build $1 first" >&2; exit 1; }
 }
 keep "$AC/build/macos-metal-release/bin/audiocpp_cli" audiocpp/audiocpp_cli
-# The VAD weights change with the engine version, so they are only refreshed together with it.
-[ -f "$AC/build/macos-metal-release/bin/audiocpp_cli" ] && cp -R "$AC/assets/framework/models/silero_vad" "$CACHE/audiocpp/assets/framework/models/"
-[ -d "$CACHE/audiocpp/assets/framework/models/silero_vad" ] || { echo "missing silero_vad" >&2; exit 1; }
+# The VAD weights are pinned separately from the engine, in the same file Windows builds use.
+VAD="$CACHE/audiocpp/assets/framework/models/silero_vad/silero_vad_16k.safetensors"
+read -r VAD_URL VAD_SHA < <(python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))["silero_vad"]; print(v["url"], v["sha256"])' "$ROOT/packaging/windows-engines.json")
+if ! echo "$VAD_SHA  $VAD" | shasum -a 256 -c - >/dev/null 2>&1; then
+  mkdir -p "$(dirname "$VAD")"
+  curl -fL --retry 3 -o "$VAD" "$VAD_URL"
+  echo "$VAD_SHA  $VAD" | shasum -a 256 -c - >/dev/null || { echo "silero_vad checksum mismatch" >&2; exit 1; }
+fi
 keep "$ROOT/engines/llama.cpp/build-static/bin/llama-completion" llama-completion
 # stable-diffusion.cpp (Metal): Qwen-Image 2.1 and Qwen-Image-Edit run on it on the Mac too.
 keep "$ROOT/image/stable-diffusion.cpp/build/bin/sd-cli" sdcpp/sd-cli
