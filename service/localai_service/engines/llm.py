@@ -59,6 +59,18 @@ async def complete(job: Job, system: str, user: str, *, max_tokens: int = 700, t
     return out.split("<|im_end|>")[0].replace("[end of text]", "").strip()
 
 
+_HAN = re.compile(r"[\u3400-\u9fff]+")
+
+
+async def _complete_in(job: Job, lang: str, system: str, user: str, *, seed: int = -1, **options) -> str:
+    """complete() for one output language: the writer sometimes drops Chinese words into French or English."""
+    out = await complete(job, system, user, seed=seed, **options)
+    if lang != "zh" and _HAN.search(out):
+        out = await complete(job, system, user, seed=seed + 1 if seed >= 0 else -1, **options)
+        out = re.sub(r"[ \t]{2,}", " ", _HAN.sub("", out))
+    return out
+
+
 def clean_lyrics(text: str) -> str:
     """Keep bracketed section tags and lyric lines; drop chatter the model may add."""
     lines = []
@@ -84,7 +96,7 @@ async def write_lyrics(job: Job, description: str, styles: list[str], seed: int,
         "en": "Write the lyrics entirely in English.",
         "fr": "Écris les paroles entièrement en français naturel, environ 9 mots maximum par ligne, sans aucun mot anglais.",
     }[lang]
-    text = await complete(job, LYRICS_SYSTEM, f"{style}歌曲描述：{description}\n{lang_hint}", seed=seed)
+    text = await _complete_in(job, lang, LYRICS_SYSTEM, f"{style}歌曲描述：{description}\n{lang_hint}", seed=seed)
     lyrics = clean_lyrics(text)
     if lang == "zh":
         # Chinese song: drop stray Latin words inside lyric lines (section tags stay).
@@ -155,6 +167,15 @@ MUSIC_SYSTEM = (
     "你是音乐制作助手。把用户对歌曲的简单描述扩写得更具体：情绪、节奏、乐器、人声和段落起伏，"
     "40 到 80 字。使用和用户相同的语言。只输出描述本身，不要写歌词，不要解释。"
 )
+# A Chinese instruction makes the writer mix Chinese into other languages, so those get their own.
+_POLISH = {
+    "image": "You write prompts for an image model. Expand the user's idea into one paragraph of 40 to 80 words "
+             "describing the subject, setting, light, composition, colors and style. Keep every detail the user gave "
+             "and copy text inside quotation marks unchanged. ",
+    "music": "You are a music producer. Expand the user's idea into a more specific description of the song: mood, "
+             "rhythm, instruments, vocals and how it builds, in 30 to 60 words. Do not write lyrics. ",
+}
+_POLISH_LANGUAGE = {"fr": "Write in natural, correct French only.", "en": "Write in English only."}
 
 
 _QUOTED = re.compile(r"«\s*(.+?)\s*»|“(.+?)”|\"(.+?)\"")
@@ -193,8 +214,12 @@ async def enhance(job: Job) -> dict:
         camera = str(p.get("camera") or ("fixed" if from_image else "auto"))
         out = await video_prompt(job, text, from_image, camera=camera)
     else:
-        system = MUSIC_SYSTEM if target == "music" else IMAGE_SYSTEM
-        out = await complete(job, system, text, max_tokens=300, temperature=0.7)
+        lang = detect_language(text, lyrics=True)
+        if lang == "zh":
+            system = MUSIC_SYSTEM if target == "music" else IMAGE_SYSTEM
+        else:
+            system = f"{_POLISH['music' if target == 'music' else 'image']}{_POLISH_LANGUAGE[lang]} Output only the description."
+        out = await _complete_in(job, lang, system, text, max_tokens=300, temperature=0.7)
     out = out.strip().strip("“”\"").strip()
     # The model sometimes repeats the user's line after its answer.
     if out.endswith(text) and len(out) > len(text) + 10:

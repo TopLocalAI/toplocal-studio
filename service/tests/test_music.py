@@ -891,3 +891,23 @@ def test_accompany_validation_boundaries(monkeypatch, tmp_path):
     with pytest.raises(JobFailed):
         asyncio.run(music.accompany(long_job))
     assert not (long_job.dir / "in48.wav").exists()
+
+
+def test_exported_waveform_keeps_its_colors(monkeypatch, tmp_path):
+    """Without draw=full ffmpeg blends the samples of a column and the waveform turns olive."""
+    from localai_service.engines import media
+
+    commands = []
+
+    class FakeJob:
+        async def run(self, cmd, **_):
+            commands.append([str(c) for c in cmd])
+
+    async def duration(_):
+        return 10.0
+
+    monkeypatch.setattr(media, "probe_duration", duration)
+    for visual in media.VISUALS:
+        asyncio.run(media.export_visual_video(FakeJob(), tmp_path / "a.m4a", visual, tmp_path / "v.mp4"))
+        graph = commands[-1][commands[-1].index("-filter_complex") + 1]
+        assert f"draw=full:colors={media.WAVE_COLORS[visual]}" in graph

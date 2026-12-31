@@ -123,3 +123,26 @@ def test_video_prompt_camera_and_enhance(env_dirs, monkeypatch):
     j3 = Job(module="shared", task="enhance", params={"target": "video", "text": "smile", "fromImage": True})
     asyncio.run(llm.enhance(j3))
     assert "Do not mention the camera" in seen[-1]
+
+
+def test_polish_keeps_the_users_language(env_dirs, monkeypatch):
+    from localai_service.engines import llm
+    from localai_service.jobs import Job
+
+    calls = []
+    answers = ["Un marché avec des 摊位 en bois sous la pluie", "Un marché avec des 摊位 en bois sous la pluie"]
+
+    async def fake(job, system, user, **kwargs):
+        calls.append(system)
+        return answers[min(len(calls), len(answers)) - 1]
+
+    monkeypatch.setattr(llm, "complete", fake)
+    for target in ("image", "music"):
+        calls.clear()
+        out = asyncio.run(llm.enhance(Job(module="shared", task="enhance", params={"target": target, "text": "un marché sous la pluie à Abidjan"})))
+        assert out["text"] == "Un marché avec des en bois sous la pluie"
+        assert len(calls) == 2 and all("French only" in c for c in calls)
+
+    calls.clear()
+    out = asyncio.run(llm.enhance(Job(module="shared", task="enhance", params={"target": "image", "text": "雨中的市场"})))
+    assert calls == [llm.IMAGE_SYSTEM] and "摊位" in out["text"]

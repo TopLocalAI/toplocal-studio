@@ -50,7 +50,7 @@ async def export_visual_video(job: Job, audio: Path, visual: str, out: Path) -> 
     filt = (
         "[0:v]scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,"
         "zoompan=z='min(zoom+0.00012,1.08)':d=1:s=1280x720:fps=30[bg];"
-        f"[1:a]asplit=2[vis][aud];[vis]showwaves=s=1060x118:mode=cline:rate=30:colors={WAVE_COLORS[visual]}[wave];"
+        f"[1:a]asplit=2[vis][aud];[vis]showwaves=s=1060x118:mode=cline:rate=30:draw=full:colors={WAVE_COLORS[visual]}[wave];"
         "[bg][wave]overlay=(W-w)/2:H-h-58,format=yuv420p[v]"
     )
 
