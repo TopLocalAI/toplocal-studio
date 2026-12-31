@@ -434,13 +434,15 @@ def test_video_end_frame_sdcpp_and_mlx_commands(env_dirs, monkeypatch):
         *[str(a) for a in sdcpp.base_args()], "-M", "vid_gen",
         "--diffusion-model", model_file, "--llm", model_file, "--vae", model_file, "--audio-vae", model_file,
         "--cfg-scale", "1.0", "--steps", "8", "--sampling-method", "euler", "--sigmas", video.DISTILLED_SIGMAS,
-        "--video-frames", "121", "--fps", "24", "--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "12x12",
+        "--video-frames", "121", "--fps", "24", "--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "384x384",
         "--temporal-tiling", "-p", video.apply_camera("gentle breeze", "fixed"),
         "-W", "640", "-H", "640", "-s", "42",
         "-o", str(job_sd_no_end.dir / "video.webm"),
         "-i", str(job_sd_no_end.dir / "first-frame.png"),
     ]
     assert sd_calls[-1] == expected_sd_no_end
+    assert res_sd_no_end["model"] == "video.ltx25"
+    assert res_sd_no_end["sound"] is True
     assert not (job_sd_no_end.dir / "last-frame.png").exists()
     assert video.END_FRAME_PROMPT not in res_sd_no_end["prompt"]
 
@@ -591,3 +593,202 @@ def test_video_end_frame_camera_prompt_library_and_no_source(env_dirs, monkeypat
     assert "--image" not in captured[0]
     assert not (job_no_src.dir / "last-frame.png").exists()
     assert video.END_FRAME_PROMPT not in res_no_src["prompt"]
+
+
+def _setup_wan_mocks(env_dirs, monkeypatch):
+    wan_dir = env_dirs["models"] / "video" / "wan2.2-5b"
+    wan_dir.mkdir(parents=True, exist_ok=True)
+    parts = {
+        "diffusion": wan_dir / "Wan2.2-TI2V-5B-Q8_0.gguf",
+        "vae": wan_dir / "wan2.2_vae.safetensors",
+        "t5": wan_dir / "umt5-xxl-encoder-Q8_0.gguf",
+        "lora": wan_dir / "Wan22_TI2V_5B_Turbo_lora_rank_64_fp16.safetensors",
+    }
+    for p in parts.values():
+        p.write_bytes(b"stub")
+    ltx_file = env_dirs["models"] / "video" / "ltx" / "model.safetensors"
+    ltx_file.parent.mkdir(parents=True, exist_ok=True)
+    ltx_file.write_bytes(b"stub")
+
+    monkeypatch.setattr(config, "DIFFUSION_ENGINE", "sdcpp")
+    monkeypatch.setattr(system, "memory_gb", lambda: 32)
+    monkeypatch.setitem(catalog.TASKS, "video.generate", [
+        {"model": "video.ltx25", "strength": "", "speed": "", "minTier": "32"},
+        {"model": "video.wan5b", "strength": "", "speed": "", "minTier": "32"},
+    ])
+    monkeypatch.setattr(catalog, "installed", lambda mid: True)
+    monkeypatch.setattr(catalog, "part", lambda mid, k: parts[k] if mid == "video.wan5b" else ltx_file)
+    return parts
+
+
+def test_wan5b_sdcpp_command_fallbacks_and_install_check(env_dirs, monkeypatch):
+    parts = _setup_wan_mocks(env_dirs, monkeypatch)
+
+    async def fake_probe(path):
+        return 5.0
+
+    monkeypatch.setattr(media, "probe_duration", fake_probe)
+
+    sd_calls, ff_cmds = [], []
+
+    async def fake_sdcpp_run(job, args, **kwargs):
+        sd_calls.append(([str(a) for a in args], kwargs))
+        Path(args[args.index("-o") + 1]).write_bytes(b"webm")
+
+    async def fake_ff_run(self, cmd, **kwargs):
+        ff_cmds.append([str(c) for c in cmd])
+        Path(cmd[-1]).write_bytes(b"mp4")
+        return ""
+
+    monkeypatch.setattr(sdcpp, "run", fake_sdcpp_run)
+    monkeypatch.setattr(Job, "run", fake_ff_run)
+
+    # 1) T2V 3s with quoted dialogue -> exact Wan command, 73 frames, -an transcode, no --audio-vae / --sigmas.
+    job_t2v = Job(
+        module="video", task="generate",
+        params={"text": 'actor says "hello"', "model": "video.wan5b", "seconds": 3, "aspect": "1:1", "seed": 42, "enhance": False},
+    )
+    res_t2v = asyncio.run(video.generate(job_t2v))
+    cmd_t2v, kwargs_t2v = sd_calls[-1]
+    assert cmd_t2v == [
+        *[str(a) for a in sdcpp.base_args()], "-M", "vid_gen",
+        "--diffusion-model", str(parts["diffusion"]),
+        "--vae", str(parts["vae"]),
+        "--t5xxl", str(parts["t5"]),
+        "--cfg-scale", "1", "--steps", "4", "--sampling-method", "euler", "--flow-shift", "5",
+        "--video-frames", "73", "--fps", "24", "--offload-to-cpu", "--vae-tiling",
+        "--lora-model-dir", str(parts["lora"].parent),
+        "-p", 'actor says "hello"<lora:Wan22_TI2V_5B_Turbo_lora_rank_64_fp16:1>',
+        "-W", "640", "-H", "640", "-s", "42",
+        "-o", str(job_t2v.dir / "video.webm"),
+    ]
+    assert "--audio-vae" not in cmd_t2v
+    assert "--sigmas" not in cmd_t2v
+    assert "-i" not in cmd_t2v
+    assert "--end-img" not in cmd_t2v
+    assert kwargs_t2v["steps"] == 4
+    assert kwargs_t2v["expected"] == pytest.approx(27.0)
+    assert "-an" in ff_cmds[-1]
+    assert "-c:a" not in ff_cmds[-1]
+    assert res_t2v["model"] == "video.wan5b"
+    assert res_t2v["sound"] is False
+    assert "<lora:" not in res_t2v["prompt"]
+
+    # 2) I2V with 8s, 720p, end frame, and LLM expansion -> falls back to 5s (121 frames), 480p, ignores end.
+    src_id = "3333333333333333"
+    end_id = "4444444444444444"
+    _make_marked_portrait(360, 640, patch=40).save(env_dirs["uploads"] / f"{src_id}.jpg", format="JPEG")
+    Image.new("RGB", (640, 360), (20, 80, 140)).save(env_dirs["uploads"] / f"{end_id}.jpg", format="JPEG")
+
+    async def fake_video_prompt(job, idea, from_image, image_desc="", camera="auto"):
+        return f"Expanded shot ({camera}): {idea}"
+
+    monkeypatch.setattr(llm, "video_prompt", fake_video_prompt)
+    job_i2v = Job(
+        module="video", task="generate",
+        params={
+            "text": "mist rolls across the valley",
+            "model": "video.wan5b",
+            "seconds": 8,
+            "resolution": "720p",
+            "aspect": "16:9",
+            "source": {"upload": src_id},
+            "end": {"upload": end_id},
+            "seed": 99,
+            "enhance": True,
+        },
+    )
+    res_i2v = asyncio.run(video.generate(job_i2v))
+    cmd_i2v, kwargs_i2v = sd_calls[-1]
+    assert cmd_i2v[cmd_i2v.index("--video-frames") + 1] == "121"
+    w = int(cmd_i2v[cmd_i2v.index("-W") + 1])
+    h = int(cmd_i2v[cmd_i2v.index("-H") + 1])
+    assert (w, h) == (832, 448)
+    assert w % 32 == 0 and h % 32 == 0
+    assert (res_i2v["width"], res_i2v["height"]) == (796, 448)
+    assert cmd_i2v[cmd_i2v.index("-i") + 1] == str(job_i2v.dir / "first-frame.png")
+    assert "--end-img" not in cmd_i2v
+    assert not (job_i2v.dir / "last-frame.png").exists()
+    assert video.END_FRAME_PROMPT not in res_i2v["prompt"]
+    assert res_i2v["prompt"].startswith("Expanded shot (fixed):")
+    assert kwargs_i2v["expected"] == pytest.approx(45.0)
+    assert res_i2v["model"] == "video.wan5b"
+    assert res_i2v["sound"] is False
+
+    # 3) Installation check uses the selected model (not hardcoded video.ltx25).
+    monkeypatch.setattr(catalog, "installed", lambda mid: mid == "video.ltx25")
+    with pytest.raises(video.JobFailed):
+        asyncio.run(video.generate(Job(module="video", task="generate", params={"text": "clouds", "model": "video.wan5b"})))
+
+    # 4) Omitting model picks Wan when only Wan is installed.
+    monkeypatch.setattr(catalog, "installed", lambda mid: mid == "video.wan5b")
+    res_auto = asyncio.run(video.generate(Job(module="video", task="generate", params={"text": "clouds", "enhance": False})))
+    assert res_auto["model"] == "video.wan5b"
+    assert res_auto["sound"] is False
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+def test_real_ffmpeg_wan_silent_webm_to_mp4(env_dirs, monkeypatch):
+    _setup_wan_mocks(env_dirs, monkeypatch)
+
+    async def fake_sdcpp_make_silent_webm(job, args, **kwargs):
+        out_webm = Path(args[args.index("-o") + 1])
+        w = args[args.index("-W") + 1]
+        h = args[args.index("-H") + 1]
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=24:duration=0.5",
+                "-c:v", "libvpx", "-an", str(out_webm),
+            ],
+            check=True,
+        )
+
+    monkeypatch.setattr(sdcpp, "run", fake_sdcpp_make_silent_webm)
+
+    job = Job(
+        module="video", task="generate",
+        params={"text": "silent waves", "model": "video.wan5b", "aspect": "16:9", "seconds": 3, "enhance": False},
+    )
+    res = asyncio.run(video.generate(job))
+    mp4 = job.dir / "video.mp4"
+    assert mp4.exists()
+    assert not (job.dir / "video.webm").exists()
+    assert res["model"] == "video.wan5b"
+    assert res["sound"] is False
+    assert (res["width"], res["height"]) == (796, 448)
+
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height,codec_name", "-of", "csv=p=0", str(mp4)],
+        check=True, capture_output=True, text=True,
+    )
+    lines = [line.strip() for line in probe.stdout.splitlines() if line.strip()]
+    assert any("video" in line and "h264" in line and "796,448" in line for line in lines), lines
+    assert not any("audio" in line for line in lines), lines
+
+
+def test_mlx_ignores_wan5b_and_stays_ltx(env_dirs, monkeypatch):
+    _setup_video_mocks(env_dirs, monkeypatch, "mlx")
+    monkeypatch.setitem(catalog.TASKS, "video.generate", [
+        {"model": "video.ltx25", "strength": "", "speed": "", "minTier": "32"},
+    ])
+    mlx_cmds = []
+
+    async def fake_mlx_run(self, cmd, **kwargs):
+        mlx_cmds.append([str(c) for c in cmd])
+        if "--output" in cmd:
+            Path(cmd[cmd.index("--output") + 1]).write_bytes(b"mp4")
+        elif str(cmd[0]) == str(config.FFMPEG):
+            Path(cmd[-1]).write_bytes(b"mp4")
+        return ""
+
+    monkeypatch.setattr(Job, "run", fake_mlx_run)
+    job = Job(
+        module="video", task="generate",
+        params={"text": "morning fog", "model": "video.wan5b", "seconds": 8, "resolution": "720p", "aspect": "1:1", "enhance": False},
+    )
+    res = asyncio.run(video.generate(job))
+    assert res["model"] == "video.ltx25"
+    assert res["sound"] is True
+    assert mlx_cmds[0][mlx_cmds[0].index("--frames") + 1] == "193"
+    assert mlx_cmds[0][mlx_cmds[0].index("--width") + 1] == "960"

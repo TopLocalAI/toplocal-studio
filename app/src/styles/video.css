@@ -311,6 +311,42 @@
   margin: -10px 0 16px;
 }
 
+.video-info-hint {
+  margin: 8px 0 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-muted);
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.video-wan-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.video-wan-switch {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.video-wan-switch:hover {
+  background: var(--surface-hover);
+  border-color: var(--text-soft);
+}
+
 /* Footer primary + quick-preview secondary action */
 .video-footer-actions {
   display: flex;

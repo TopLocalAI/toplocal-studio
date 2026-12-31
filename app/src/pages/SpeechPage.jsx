@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { DownloadSimple, Globe, Microphone, Sparkle, Subtitles, TextAa, UserSound, Waveform } from "@phosphor-icons/react";
+import { DownloadSimple, Globe, MagicWand, Microphone, Sparkle, Subtitles, TextAa, UserSound, Waveform } from "@phosphor-icons/react";
 import { api, fileUrl, formatDuration, saveResult, uploadFile } from "../api";
 import { CleanPanel } from "../components/CleanPanel";
 import { ErrorMessage } from "../components/ErrorMessage";
@@ -50,6 +50,14 @@ const TTS_LANGUAGES = [
 ];
 
 const SENSEVOICE_LANGS = new Set(["", "zh", "en", "yue", "ja", "ko"]);
+const MING_LANGS = new Set(["", "zh", "en", "ja", "ko", "de", "fr", "es"]);
+
+const VOICE_DESIGN_EXAMPLES = [
+  { label: "纪录片旁白", prompt: "沉稳的中年男声，语速平缓有磁性，适合纪录片旁白" },
+  { label: "年轻女主持", prompt: "活泼明快的年轻女声，吐字清晰有活力，像节目主持人" },
+  { label: "温柔讲故事", prompt: "温柔缓慢的女声，轻声细语，适合讲睡前故事" },
+  { label: "新闻播音", prompt: "标准沉稳的青年男声，清晰干练，像新闻与产品解说" },
+];
 
 const FRENCH_ACCENTS = /[àâäæçéèêëîïôœùûüÿÀÂÄÆÇÉÈÊËÎÏÔŒÙÛÜŸ]/;
 const FRENCH_WORDS =
@@ -87,6 +95,7 @@ export function SpeechPage({ active = true, features, serviceReady, onModelsChan
   const [customVoice, setCustomVoice] = useState(null);
   const [ttsLanguage, setTtsLanguage] = useState("");
   const [cloneSource, setCloneSource] = useState(null);
+  const [designText, setDesignText] = useState("");
   const [current, setCurrent] = useState(null);
   const [recent, setRecent] = useState([]);
   const [error, setError] = useState("");
@@ -115,24 +124,32 @@ export function SpeechPage({ active = true, features, serviceReady, onModelsChan
   const preciseActive = precise && !isSenseVoice;
 
   const selectedVoiceObj = voices.find((v) => v.id === voice);
-  const isFrenchVoice = voice !== "clone" && (selectedVoiceObj ? voiceLanguage(selectedVoiceObj) === "fr" : voice.startsWith("fr_"));
-  const requiresQwen = isFrenchVoice || voice === "clone";
+  const isCloneVoice = voice === "clone";
+  const isDesignVoice = voice === "design";
+  const isFrenchVoice =
+    !isCloneVoice && !isDesignVoice && (selectedVoiceObj ? voiceLanguage(selectedVoiceObj) === "fr" : voice.startsWith("fr_"));
 
-  // French voices and voice cloning only run on Qwen3-TTS (speech.tts); Kokoro is hidden.
-  const ttsOptions = useMemo(
-    () => (tasks["speech.synthesize"] || []).filter((o) => !requiresQwen || o.model === "speech.tts"),
-    [tasks, requiresQwen],
-  );
+  // Voice design runs on Ming 3.0; French presets and cloning run on Qwen3-TTS or Ming 3.0 (not Kokoro).
+  const ttsOptions = useMemo(() => {
+    const all = tasks["speech.synthesize"] || [];
+    if (isDesignVoice) return all.filter((o) => o.model === "speech.ming");
+    if (isFrenchVoice || isCloneVoice) return all.filter((o) => o.model !== "speech.tts-fast");
+    return all;
+  }, [tasks, isDesignVoice, isFrenchVoice, isCloneVoice]);
   const chosenTts =
     ttsOptions.find((o) => o.model === ttsModel?.model) ||
+    ttsOptions.find((o) => o.supported && o.installed) ||
     ttsOptions.find((o) => o.supported) ||
     ttsOptions[0] ||
     null;
 
-  const qwenInstalled = Boolean(models.find((m) => m.id === "speech.tts")?.installed);
-  const ttsReady = requiresQwen
-    ? qwenInstalled && chosenTts?.supported !== false
-    : Boolean(chosenTts?.installed);
+  const effectiveTtsModel = isDesignVoice ? "speech.ming" : chosenTts?.model;
+  const isMingSelected = effectiveTtsModel === "speech.ming";
+  const mingInstalled = Boolean(models.find((m) => m.id === "speech.ming")?.installed);
+  const ttsReady = isMingSelected
+    ? mingInstalled && chosenTts?.supported !== false
+    : Boolean(chosenTts?.installed) && chosenTts?.supported !== false;
+  const showTtsLanguage = isCloneVoice || isDesignVoice || isMingSelected;
 
   const voiceGroups = useMemo(() => {
     const zh = voices.filter((v) => voiceLanguage(v) === "zh");
@@ -163,6 +180,12 @@ export function SpeechPage({ active = true, features, serviceReady, onModelsChan
       ...TTS_LANGUAGES.filter((l) => !["", "zh", "en", "fr"].includes(l.id)),
     ];
   }, [uiLang]);
+
+  const ttsLangOptions = useMemo(
+    () => (isMingSelected || isDesignVoice ? orderedTtsLangs.filter((l) => MING_LANGS.has(l.id)) : orderedTtsLangs),
+    [orderedTtsLangs, isMingSelected, isDesignVoice],
+  );
+  const effectiveTtsLanguage = (isMingSelected || isDesignVoice) && !MING_LANGS.has(ttsLanguage) ? "" : ttsLanguage;
 
   const loadRecent = useCallback(async () => {
     try {
@@ -204,12 +227,16 @@ export function SpeechPage({ active = true, features, serviceReady, onModelsChan
           sourceName: cleanSource?.name,
         });
       } else {
-        const v = voice === "clone" ? { clone: cloneSource } : { preset: voice };
+        const v = isDesignVoice
+          ? { design: designText.trim() }
+          : isCloneVoice
+            ? { clone: cloneSource }
+            : { preset: voice };
         await job.submit("speech", "synthesize", {
           text,
           voice: v,
-          language: voice === "clone" ? ttsLanguage : "",
-          model: requiresQwen ? "speech.tts" : chosenTts?.model,
+          language: showTtsLanguage ? effectiveTtsLanguage : "",
+          model: effectiveTtsModel,
         });
       }
     } catch (e) {
@@ -253,16 +280,18 @@ export function SpeechPage({ active = true, features, serviceReady, onModelsChan
     setCustomVoice(preferred?.id || "fr_femme_pro");
   };
 
-  const showFrenchVoiceHint = mode === "synthesize" && voice !== "clone" && !isFrenchVoice && looksLikeFrench(text);
+  const showFrenchVoiceHint =
+    mode === "synthesize" && !isCloneVoice && !isDesignVoice && !isMingSelected && !isFrenchVoice && looksLikeFrench(text);
 
   const presetValues = useMemo(
     () => ({
-      language: mode === "transcribe" ? language : ttsLanguage,
+      language: mode === "transcribe" ? language : effectiveTtsLanguage,
       ...(mode === "transcribe" ? { precise } : {}),
       ...(voice !== "clone" ? { voice } : {}),
-      model: mode === "transcribe" ? chosenAsr?.model || "" : chosenTts?.model || "",
+      ...(voice === "design" ? { design: designText } : {}),
+      model: mode === "transcribe" ? chosenAsr?.model || "" : effectiveTtsModel || "",
     }),
-    [mode, language, ttsLanguage, precise, voice, chosenAsr?.model, chosenTts?.model],
+    [mode, language, effectiveTtsLanguage, precise, voice, designText, chosenAsr?.model, effectiveTtsModel],
   );
 
   const applyPreset = (v) => {
@@ -276,6 +305,9 @@ export function SpeechPage({ active = true, features, serviceReady, onModelsChan
     }
     if (typeof v.voice === "string" && v.voice && v.voice !== "clone") {
       setCustomVoice(v.voice);
+    }
+    if (typeof v.design === "string") {
+      setDesignText(v.design);
     }
     if (typeof v.model === "string" && v.model) {
       if ((tasks["speech.transcribe"] || []).some((o) => o.model === v.model)) setAsrModel(v.model);
@@ -291,7 +323,7 @@ export function SpeechPage({ active = true, features, serviceReady, onModelsChan
       ? ["music.stems"]
       : mode === "transcribe"
         ? [chosenAsr?.model, ...(preciseActive ? ["speech.aligner"] : [])]
-        : [requiresQwen ? "speech.tts" : chosenTts?.model];
+        : [effectiveTtsModel];
 
   const canRun =
     serviceReady &&
@@ -300,10 +332,32 @@ export function SpeechPage({ active = true, features, serviceReady, onModelsChan
       ? Boolean(source && chosenAsr?.installed && (!preciseActive || alignerInstalled))
       : mode === "clean"
         ? Boolean(cleanSource && stemsInstalled)
-        : Boolean(text.trim() && ttsReady && (voice !== "clone" || cloneSource)));
+        : Boolean(
+            text.trim() &&
+              ttsReady &&
+              (!isCloneVoice || cloneSource) &&
+              (!isDesignVoice || designText.trim()),
+          ));
 
   const shown = current && matchesMode(current.task, mode) ? current : null;
   const recentForMode = recent.filter((r) => matchesMode(r.task, mode));
+  const canSaveAsVoice = Boolean(shown?.task === "synthesize" && shown.params?.voice?.design && shown.result?.wav);
+
+  const saveAsMyVoice = () => {
+    if (!shown?.id || !shown.result?.wav) return;
+    const designLabel = String(shown.params?.voice?.design || "").trim();
+    const name = designLabel
+      ? designLabel.slice(0, 24) + (designLabel.length > 24 ? "…" : "")
+      : shown.title;
+    setCloneSource({
+      library: shown.id,
+      file: shown.result.wav,
+      preview: fileUrl(shown.id, shown.result.audio || shown.result.wav),
+      name,
+    });
+    setCustomVoice("clone");
+    toast.show(t("已设为克隆音色，可直接用这个声音继续配音"));
+  };
 
   return (
     <div className="studio speech-page">
@@ -416,37 +470,87 @@ export function SpeechPage({ active = true, features, serviceReady, onModelsChan
                     </div>
                   </div>
                 ))}
-                <button
-                  type="button"
-                  className={voice === "clone" ? "voice voice-clone-btn is-active" : "voice voice-clone-btn"}
-                  onClick={() => setCustomVoice("clone")}
-                >
-                  <UserSound size={16} /> {t("用我的声音")}
-                </button>
+                <div className="voice-special-row">
+                  <button
+                    type="button"
+                    className={isCloneVoice ? "voice voice-special-btn is-active" : "voice voice-special-btn"}
+                    onClick={() => setCustomVoice("clone")}
+                  >
+                    <UserSound size={15} /> <span>{t("用我的声音")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={isDesignVoice ? "voice voice-special-btn is-active" : "voice voice-special-btn"}
+                    onClick={() => setCustomVoice("design")}
+                  >
+                    <MagicWand size={15} /> <span>{t("用一句话设计音色")}</span>
+                  </button>
+                </div>
               </div>
             </div>
 
-            {voice === "clone" ? (
-              <>
-                <div className="field-group">
-                  <span className="field-label">{t("一段 5–20 秒的清晰录音")}</span>
-                  <SourcePicker kind="audio" value={cloneSource} onChange={setCloneSource} label={t("上传你的录音")} />
-                  <small className="field-hint">{t("只用于本次配音，全程在本机处理")}</small>
-                  <small className="field-hint">{t("只用本人或已获授权的声音")}</small>
-                </div>
-                <div className="field-group">
-                  <label htmlFor="tts-lang" className="field-label">{t("朗读语言")}</label>
-                  <div className="select-wrap">
-                    <Globe size={17} />
-                    <select id="tts-lang" value={ttsLanguage} onChange={(e) => setTtsLanguage(e.target.value)}>
-                      {orderedTtsLangs.map((l) => (
-                        <option key={l.id || "auto"} value={l.id}>{t(l.name)}</option>
-                      ))}
-                    </select>
+            {isCloneVoice ? (
+              <div className="field-group">
+                <span className="field-label">{t("一段 5–20 秒的清晰录音")}</span>
+                <SourcePicker kind="audio" value={cloneSource} onChange={setCloneSource} label={t("上传你的录音")} />
+                <small className="field-hint">{t("只用于本次配音，全程在本机处理")}</small>
+                <small className="field-hint">{t("只用本人或已获授权的声音")}</small>
+              </div>
+            ) : null}
+
+            {isDesignVoice ? (
+              <div className="field-group">
+                <label htmlFor="tts-design" className="field-label">{t("音色描述")}</label>
+                <div className="voice-design-card">
+                  <textarea
+                    id="tts-design"
+                    className="voice-design-input"
+                    maxLength={200}
+                    value={designText}
+                    placeholder={t("例如：沉稳的中年男声，语速平缓，适合纪录片旁白")}
+                    onChange={(e) => setDesignText(e.target.value)}
+                  />
+                  <div className="voice-design-bar">
+                    <span className="prompt-count">{designText.length} / 200</span>
                   </div>
-                  <small className="field-hint">{t("参考录音和要朗读的文字用同一种语言，效果最好")}</small>
                 </div>
-              </>
+                <div className="voice-design-examples">
+                  {VOICE_DESIGN_EXAMPLES.map((ex) => {
+                    const full = t(ex.prompt);
+                    return (
+                      <button
+                        key={ex.label}
+                        type="button"
+                        className={designText.trim() === full ? "chip is-active" : "chip"}
+                        title={full}
+                        onClick={() => setDesignText(full)}
+                      >
+                        {t(ex.label)}
+                      </button>
+                    );
+                  })}
+                </div>
+                <small className="field-hint">{t("用中文、英文或法文描述都可以，满意后可存为我的音色复用")}</small>
+              </div>
+            ) : null}
+
+            {showTtsLanguage ? (
+              <div className="field-group">
+                <label htmlFor="tts-lang" className="field-label">{t("朗读语言")}</label>
+                <div className="select-wrap">
+                  <Globe size={17} />
+                  <select id="tts-lang" value={effectiveTtsLanguage} onChange={(e) => setTtsLanguage(e.target.value)}>
+                    {ttsLangOptions.map((l) => (
+                      <option key={l.id || "auto"} value={l.id}>{t(l.name)}</option>
+                    ))}
+                  </select>
+                </div>
+                <small className="field-hint">
+                  {isCloneVoice && !isMingSelected
+                    ? t("参考录音和要朗读的文字用同一种语言，效果最好")
+                    : t("自动模式会按文字内容判断语言")}
+                </small>
+              </div>
             ) : null}
 
             <div className="field-group">
@@ -495,6 +599,11 @@ export function SpeechPage({ active = true, features, serviceReady, onModelsChan
                 <strong>{shown.title}</strong>
                 <span>{formatDuration(shown.result.duration)}</span>
               </header>
+              {shown.params?.voice?.design ? (
+                <small className="voice-design-meta">
+                  {t("音色描述")}：{shown.params.voice.design}
+                </small>
+              ) : null}
               <audio controls src={fileUrl(shown.id, shown.result.audio)} />
               <p>{shown.result.text}</p>
             </article>
@@ -530,6 +639,11 @@ export function SpeechPage({ active = true, features, serviceReady, onModelsChan
             <button type="button" className="button button-secondary" onClick={() => save(shown.result.audio)}>
               <DownloadSimple size={18} /> {t("下载音频")}
             </button>
+            {canSaveAsVoice ? (
+              <button type="button" className="button button-secondary" onClick={saveAsMyVoice}>
+                <UserSound size={18} /> {t("存为我的音色")}
+              </button>
+            ) : null}
           </div>
         ) : null}
         {recentForMode.length ? (

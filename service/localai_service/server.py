@@ -314,6 +314,7 @@ def create_app() -> web.Application:
     MANAGER.register("music", "export-video", music.export_video)
     MANAGER.register("music", "stems", music.stems)
     MANAGER.register("music", "repaint", music.repaint)
+    MANAGER.register("music", "accompany", music.accompany)
     MANAGER.register("image", "generate", image.generate)
     MANAGER.register("image", "edit", image.edit)
     MANAGER.register("speech", "transcribe", speech.transcribe)

@@ -96,6 +96,20 @@ QWEN_SIGMAS = "1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,
 
 
 QWEN_EDIT = "image.qwenedit"  # stable-diffusion.cpp on every platform, like QWEN
+FLUX3 = "image.flux3"
+MAX_REFERENCES = 3
+
+
+def _prepare_references(raw_refs, dest_dir) -> list:
+    """Flatten up to MAX_REFERENCES extra images to <=1 MP RGB PNGs (ref-1.png...)."""
+    if not isinstance(raw_refs, list):
+        return []
+    prepared = []
+    for i, ref in enumerate([r for r in raw_refs if r][:MAX_REFERENCES], start=1):
+        dest = dest_dir / f"ref-{i}.png"
+        _prepare_source(uploads.resolve(ref), dest, max_pixels=1024 * 1024, multiple=16)
+        prepared.append(dest)
+    return prepared
 
 
 def _qwen_edit_args(text: str) -> list:
@@ -203,23 +217,42 @@ async def edit(job: Job) -> dict:
     hd = _hd(p)
     slow = HD_TIME if hd else 1
     qwen = model_id == QWEN_EDIT
+    flux3 = model_id == FLUX3
     width, height = _prepare_source(source, src, max_pixels=(1440 * 1440) if hd else 1024 * 1024,
                                     multiple=32 if qwen else 16)
+    refs = _prepare_references(p.get("references"), job.dir) if flux3 else []
     out = job.dir / "image.png"
     if config.DIFFUSION_ENGINE == "sdcpp" or qwen:
-        expected = 60 if big or qwen else 30
-        model_args = _qwen_edit_args(text) if qwen else [*_sdcpp_model(model_id), "-p", text]
-        await _run_sdcpp_checked(job, [*model_args, "-r", src, "--cfg-scale", "1.0", "--steps", 4,
-                                       "--sampling-method", "euler", "-W", width, "-H", height, "-s", seed,
-                                       "-o", out], out, hd=hd, steps=4, expected=expected * slow)
+        if flux3:
+            ref_args = [arg for img in (src, *refs) for arg in ("-r", img)]
+            # FLUX 3 needs 8 steps; 4 steps produces broken images.
+            await _run_sdcpp_checked(
+                job,
+                [*_sdcpp_model(model_id), *ref_args, "--cfg-scale", "1.0", "--steps", 8,
+                 "--sampling-method", "euler", "--offload-to-cpu",
+                 "-W", width, "-H", height, "-s", seed, "-p", text, "-o", out],
+                out, hd=hd, steps=8, expected=20 * slow,
+            )
+        else:
+            expected = 60 if big or qwen else 30
+            model_args = _qwen_edit_args(text) if qwen else [*_sdcpp_model(model_id), "-p", text]
+            await _run_sdcpp_checked(job, [*model_args, "-r", src, "--cfg-scale", "1.0", "--steps", 4,
+                                           "--sampling-method", "euler", "-W", width, "-H", height, "-s", seed,
+                                           "-o", out], out, hd=hd, steps=4, expected=expected * slow)
         if not out.exists():
             raise JobFailed(tr("编辑完成，但没有找到图片"))
         return {"image": "image.png", "source": "source.png", "width": width, "height": height, "model": model_id}
     model_dir = catalog.model_path(model_id)
-    cmd = [*config.engine_cmd("mflux-generate-flux2-edit"), "--image-paths", src, "--model", model_dir.parent,
-           "--base-model", KLEIN[model_id], "--steps", "4",
-           "--prompt", text, "--width", width, "--height", height, "--seed", seed, "--low-ram", "--output", out]
-    await _run_mflux(job, cmd, 4, (40 if big else 22) * slow)
+    if flux3:
+        cmd = [*config.engine_cmd("mflux-generate-flux3-edit"), "--model", model_dir.parent,
+               "--image-paths", src, *refs, "--prompt", text, "--width", width, "--height", height,
+               "--steps", "8", "--seed", seed, "--low-ram", "--compute-precision", "float16", "--output", out]
+        await _run_mflux(job, cmd, 8, 150 * slow)
+    else:
+        cmd = [*config.engine_cmd("mflux-generate-flux2-edit"), "--image-paths", src, "--model", model_dir.parent,
+               "--base-model", KLEIN[model_id], "--steps", "4",
+               "--prompt", text, "--width", width, "--height", height, "--seed", seed, "--low-ram", "--output", out]
+        await _run_mflux(job, cmd, 4, (40 if big else 22) * slow)
     if not out.exists():
         raise JobFailed(tr("编辑完成，但没有找到图片"))
     return {"image": "image.png", "source": "source.png", "width": width, "height": height, "model": model_id}

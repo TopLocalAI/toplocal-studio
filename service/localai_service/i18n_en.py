@@ -326,4 +326,66 @@ EN: dict[str, str] = {
     # 0.2.0
     "FunASR 模型许可证：可以自由使用，使用和分享时须注明来源与作者，并保留模型名称。":
         "FunASR Model License: free to use; credit the source and authors and keep the model name when using or sharing it.",
+
+    # 0.2.0
+    "FLUX Kommunity 许可证：年收入低于 500 万美元的个人和公司可以商用生成的作品；公开发布前请自行审核内容，并按当地法律标注 AI 生成。This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc.":
+        "FLUX Kommunity License: people and companies with yearly revenue under US$5 million may use the results commercially. Review results before publishing and label them as AI-generated where the law requires it. This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc.",
+    "Magenta RealTime 3 采用 CC BY 4.0：可以商用，发布作品时请注明使用了 Google Magenta RealTime 3。":
+        "Magenta RealTime 3 is CC BY 4.0: commercial use is allowed; credit Google Magenta RealTime 3 when you publish.",
+    "人物最像本人，速度也快，换场景、换衣服首选":
+        "Keeps a person most recognizable, and fast; first choice for new scenes and outfits",
+    "独立显卡约 15 秒":
+        "about 15 s on a graphics card",
+    "人物相似度高，没有收入限制，可以放心商用":
+        "Strong likeness; commercial use with no revenue limit",
+    "M2 约 5 分钟，芯片越强越快":
+        "about 5 min on an M2, less on faster chips",
+    "给人声或乐器录音配上鼓、贝斯和其他乐器":
+        "Adds drums, bass and other instruments to a vocal or instrument recording",
+    "1 分钟录音约半分钟":
+        "about 30 s per minute of audio",
+    "七种语言配音，用一句话描述就能设计音色":
+        "Voiceover in seven languages; design a voice by describing it",
+    "显存 10 GB 左右的显卡也能生成，速度快，画面稳定，成片无声":
+        "Works on graphics cards with about 10 GB; fast and stable, silent clips",
+    "5 秒视频约 40 秒":
+        "about 40 s for a 5 s clip",
+
+    # 0.2.0
+    "正在生成画面":
+        "Generating video",
+    "正在导出视频":
+        "Exporting video",
+    "{name} · 配伴奏":
+        "{name} · Accompaniment",
+    "配伴奏模型未安装，请在设置里下载":
+        "Accompaniment model not installed. Download it in Settings.",
+    "请至少选择一种伴奏乐器":
+        "Select at least one accompaniment instrument.",
+    "录音时长不足 3 秒，无法配伴奏":
+        "Recording is shorter than 3 seconds and cannot be accompanied.",
+    "录音时长超过 5 分钟，请截取后再试":
+        "Recording is longer than 5 minutes. Trim it and try again.",
+    "正在加载配伴奏模型":
+        "Loading accompaniment model",
+    "正在生成伴奏":
+        "Generating accompaniment",
+    "正在混合原声与伴奏":
+        "Mixing original audio and accompaniment",
+    "请输入音色描述":
+        "Describe the voice you want first.",
+    "音色描述最多 200 字":
+        "Voice description can be at most 200 characters.",
+    "Ming 3.0 配音模型未安装，请在设置里下载":
+        "Ming 3.0 voiceover model is not installed. Download it in Settings.",
+    "Ming 3.0 暂不支持该语言，请改用 Qwen3-TTS":
+        "Ming 3.0 does not support this language yet. Switch to Qwen3-TTS instead.",
+    "正在拼接音频":
+        "Joining audio segments",
+
+    # 0.2.0
+    "法语音色朗读中文需要 Ming 3.0，请在设置里下载，或改选中文音色":
+        "Reading Chinese with a French voice needs Ming 3.0. Download it in Settings, or choose a Chinese voice.",
+    "1 分钟录音：M2 约 3 分钟，芯片越强越快":
+        "per minute of audio: about 3 min on an M2, less on faster chips",
 }

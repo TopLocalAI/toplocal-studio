@@ -50,6 +50,29 @@ export default {
   "切换法语音色": "Passer en voix française",
   "音色": "Voix",
   "用我的声音": "Utiliser ma voix",
+  "用一句话设计音色": "Créer une voix",
+  "音色描述": "Description de la voix",
+  "例如：沉稳的中年男声，语速平缓，适合纪录片旁白":
+    "Ex. : voix masculine posée d’âge moyen, débit calme, idéale pour un documentaire",
+  "纪录片旁白": "Narrateur documentaire",
+  "沉稳的中年男声，语速平缓有磁性，适合纪录片旁白":
+    "Voix masculine posée et chaleureuse, débit régulier, idéale pour une narration documentaire",
+  "年轻女主持": "Jeune présentatrice",
+  "活泼明快的年轻女声，吐字清晰有活力，像节目主持人":
+    "Voix féminine jeune, vive et expressive, articulation nette comme une présentatrice",
+  "温柔讲故事": "Conteuse douce",
+  "温柔缓慢的女声，轻声细语，适合讲睡前故事":
+    "Voix féminine douce et lente, ton apaisant pour raconter des histoires",
+  "新闻播音": "Présentateur info",
+  "标准沉稳的青年男声，清晰干练，像新闻与产品解说":
+    "Voix masculine jeune, claire et assurée, idéale pour les actualités et présentations",
+  "用中文、英文或法文描述都可以，满意后可存为我的音色复用":
+    "Décrivez la voix en français, anglais ou chinois ; enregistrez le résultat comme votre voix pour le réutiliser",
+  "自动模式会按文字内容判断语言":
+    "Le mode automatique détecte la langue de lecture à partir de votre texte",
+  "存为我的音色": "Enregistrer comme ma voix",
+  "已设为克隆音色，可直接用这个声音继续配音":
+    "Défini comme voix de référence : vous pouvez continuer à générer avec cette voix.",
   "一段 5–20 秒的清晰录音": "Un enregistrement clair de 5 à 20 secondes",
   "上传你的录音": "Importer votre enregistrement",
   "只用于本次配音，全程在本机处理": "Utilisé uniquement pour cette génération, traité entièrement sur cet appareil",

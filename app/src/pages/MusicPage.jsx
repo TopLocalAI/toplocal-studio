@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  CaretDown,
   ChatCircleDots,
   DownloadSimple,
   FileText,
   FilmStrip,
   MusicNotes,
+  MusicNotesPlus,
   Scissors,
   SlidersHorizontal,
   Sparkle,
@@ -12,6 +14,7 @@ import {
   UploadSimple,
 } from "@phosphor-icons/react";
 import { api, fileUrl, formatDuration, saveResult } from "../api";
+import { AccompanyPanel } from "../components/AccompanyPanel";
 import { ModelGate } from "../components/ModelGate";
 import { ModelPicker } from "../components/ModelPicker";
 import { PresetBar } from "../components/PresetBar";
@@ -79,6 +82,16 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
   const [stemsError, setStemsError] = useState("");
   const [stopStemsSignal, setStopStemsSignal] = useState(0);
   const stemsTargetRef = useRef(null);
+  const [accompanyItems, setAccompanyItems] = useState([]);
+  const [accompanyOpen, setAccompanyOpen] = useState(false);
+  const [accompanySource, setAccompanySource] = useState(null);
+  const [accompanyStyles, setAccompanyStyles] = useState([]);
+  const [accompanyStyleText, setAccompanyStyleText] = useState("");
+  const [accompanyParts, setAccompanyParts] = useState(["drums", "bass", "other"]);
+  const [activeAccompanyItem, setActiveAccompanyItem] = useState(null);
+  const [accompanyError, setAccompanyError] = useState("");
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const toolsMenuRef = useRef(null);
   const [repaintOpen, setRepaintOpen] = useState(false);
   const [repaintError, setRepaintError] = useState("");
   const [repaintRange, setRepaintRange] = useState(null);
@@ -102,6 +115,7 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
   const { models, tasks } = useModels(onModelsChanged);
   const stemsInstalled = Boolean(models.find((m) => m.id === "music.stems")?.installed);
   const aceInstalled = Boolean(models.find((m) => m.id === "music.ace")?.installed);
+  const magentaInstalled = Boolean(models.find((m) => m.id === "music.magenta")?.installed);
 
   // YuE2 only sings Chinese/English: hide it for instrumentals and French lyrics,
   // temporarily falling back to ACE-Step without overwriting the user's saved model.
@@ -123,11 +137,14 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
       const { items } = await api.library("music");
       const songs = items.filter((i) => i.task === "generate" || i.task === "repaint");
       const stems = items.filter((i) => i.task === "stems" && i.result?.stems);
+      const accompanies = items.filter((i) => i.task === "accompany" && i.result?.audio);
       setRecent(songs);
       setStemsItems(stems);
+      setAccompanyItems(accompanies);
       setSong((c) => (c && !songs.some((i) => i.id === c.id) ? null : c)); // deleted in the library
       setActiveStemsItem((c) => (c && !stems.some((i) => i.id === c.id) ? null : c));
-      return { songs, stems };
+      setActiveAccompanyItem((c) => (c && !accompanies.some((i) => i.id === c.id) ? null : c));
+      return { songs, stems, accompanies };
     } catch {
       /* service not ready yet */
       return null;
@@ -138,7 +155,25 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
     if (serviceReady && active) loadRecent();
   }, [serviceReady, active, loadRecent]);
 
-  // Allow LibraryPage to re-open any stems result directly in MusicPage.
+  useEffect(() => {
+    if (!toolsMenuOpen) return undefined;
+    const onPointerDown = (e) => {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target)) {
+        setToolsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") setToolsMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [toolsMenuOpen]);
+
+  // Allow LibraryPage to re-open any stems or accompany result directly in MusicPage.
   useEffect(() => {
     const onOpenStems = async (e) => {
       const item = e.detail;
@@ -147,6 +182,9 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
       const sourceSongId = item.params?.source?.library;
       const matchedSong = sourceSongId ? (loaded?.songs || recent).find((s) => s.id === sourceSongId) : null;
       setStemsError("");
+      setAccompanyOpen(false);
+      setActiveAccompanyItem(null);
+      setToolsMenuOpen(false);
       setRepaintOpen(false);
       setRepaintRange(null);
       setCompareMode("new");
@@ -162,8 +200,30 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
         setStemsOpen(false);
       }
     };
+    const onOpenAccompany = async (e) => {
+      const item = e.detail;
+      if (!item?.id) return;
+      await loadRecent();
+      setSong(null);
+      setImportStemsOpen(false);
+      setActiveStemsItem(null);
+      setStemsOpen(false);
+      setRepaintOpen(false);
+      setRepaintRange(null);
+      setToolsMenuOpen(false);
+      setAccompanyError("");
+      if (Array.isArray(item.params?.styles)) setAccompanyStyles(item.params.styles.slice(0, MUSIC_MAX_STYLES));
+      if (typeof item.params?.style === "string") setAccompanyStyleText(item.params.style.slice(0, 200));
+      if (Array.isArray(item.params?.parts) && item.params.parts.length) setAccompanyParts(item.params.parts);
+      setActiveAccompanyItem(item);
+      setAccompanyOpen(true);
+    };
     window.addEventListener("toplocal:open-stems", onOpenStems);
-    return () => window.removeEventListener("toplocal:open-stems", onOpenStems);
+    window.addEventListener("toplocal:open-accompany", onOpenAccompany);
+    return () => {
+      window.removeEventListener("toplocal:open-stems", onOpenStems);
+      window.removeEventListener("toplocal:open-accompany", onOpenAccompany);
+    };
   }, [loadRecent, recent]);
 
   const generation = useJob((finished) => {
@@ -171,6 +231,9 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
       setImportStemsOpen(false);
       setActiveStemsItem(null);
       setStemsOpen(false);
+      setAccompanyOpen(false);
+      setActiveAccompanyItem(null);
+      setToolsMenuOpen(false);
       setRepaintOpen(false);
       setRepaintRange(null);
       setRepaintError("");
@@ -190,6 +253,9 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
       setImportStemsOpen(false);
       setActiveStemsItem(null);
       setStemsOpen(false);
+      setAccompanyOpen(false);
+      setActiveAccompanyItem(null);
+      setToolsMenuOpen(false);
       setCompareMode("new");
       setSong(finished);
       loadRecent();
@@ -203,6 +269,8 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
     stemsTargetRef.current = null;
     if (finished.status === "done") {
       setStemsError("");
+      setAccompanyOpen(false);
+      setActiveAccompanyItem(null);
       setRepaintOpen(false);
       setRepaintRange(null);
       if (target?.type === "import") {
@@ -213,6 +281,22 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
       loadRecent();
     } else if (finished.status === "error") {
       setStemsError(finished.error || t("分轨失败"));
+    }
+  });
+
+  const accompanyJob = useJob((finished) => {
+    if (finished.status === "done") {
+      setAccompanyError("");
+      setImportStemsOpen(false);
+      setActiveStemsItem(null);
+      setStemsOpen(false);
+      setRepaintOpen(false);
+      setRepaintRange(null);
+      setActiveAccompanyItem(finished);
+      setAccompanyOpen(true);
+      loadRecent();
+    } else if (finished.status === "error") {
+      setAccompanyError(finished.error || t("配伴奏失败"));
     }
   });
 
@@ -308,6 +392,10 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
     setStemsOpen(false);
     setStemsDismissedId(null);
     setStemsError("");
+    setAccompanyOpen(false);
+    setActiveAccompanyItem(null);
+    setAccompanyError("");
+    setToolsMenuOpen(false);
     setRepaintOpen(false);
     setRepaintRange(null);
     setRepaintError("");
@@ -330,6 +418,9 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
     setActiveStemsItem(null);
     setStemsOpen(false);
     setStemsDismissedId(target.id);
+    setAccompanyOpen(false);
+    setActiveAccompanyItem(null);
+    setToolsMenuOpen(false);
     setRepaintError("");
     setRepaintOpen(true);
   };
@@ -369,6 +460,9 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
     setStemsError("");
     setRepaintOpen(false);
     setRepaintRange(null);
+    setAccompanyOpen(false);
+    setActiveAccompanyItem(null);
+    setToolsMenuOpen(false);
     setImportStemsOpen(false);
     setActiveStemsItem(null);
     setStemsDismissedId(null);
@@ -404,15 +498,20 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
   };
 
   const openImportStems = () => {
+    setToolsMenuOpen(false);
     setImportStemsOpen((open) => {
       if (!open) {
         setRepaintOpen(false);
         setRepaintRange(null);
+        setAccompanyOpen(false);
+        setActiveAccompanyItem(null);
+        setStemsOpen(false);
+      } else {
+        setActiveStemsItem(null);
       }
       return !open;
     });
     setStemsError("");
-    if (importStemsOpen) setActiveStemsItem(null);
   };
 
   const openStandaloneStems = (item) => {
@@ -420,17 +519,76 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
     setImportStemsOpen(true);
     setActiveStemsItem(item);
     setStemsOpen(false);
+    setAccompanyOpen(false);
+    setActiveAccompanyItem(null);
+    setToolsMenuOpen(false);
     setRepaintOpen(false);
     setRepaintRange(null);
     setStemsError("");
   };
 
+  const openAccompany = () => {
+    setToolsMenuOpen(false);
+    setAccompanyOpen((open) => {
+      if (!open) {
+        setImportStemsOpen(false);
+        setActiveStemsItem(null);
+        setStemsOpen(false);
+        if (song) setStemsDismissedId(song.id);
+        setRepaintOpen(false);
+        setRepaintRange(null);
+      } else {
+        setActiveAccompanyItem(null);
+      }
+      return !open;
+    });
+    setAccompanyError("");
+  };
+
+  const openAccompanyItem = (item) => {
+    setSong(null);
+    setImportStemsOpen(false);
+    setActiveStemsItem(null);
+    setStemsOpen(false);
+    setRepaintOpen(false);
+    setRepaintRange(null);
+    setToolsMenuOpen(false);
+    setAccompanyError("");
+    if (Array.isArray(item.params?.styles)) setAccompanyStyles(item.params.styles.slice(0, MUSIC_MAX_STYLES));
+    if (typeof item.params?.style === "string") setAccompanyStyleText(item.params.style.slice(0, 200));
+    if (Array.isArray(item.params?.parts) && item.params.parts.length) setAccompanyParts(item.params.parts);
+    setActiveAccompanyItem(item);
+    setAccompanyOpen(true);
+  };
+
+  const startAccompany = async (overrideSource) => {
+    const src = overrideSource || accompanySource;
+    if (!src || !magentaInstalled || accompanyJob.running || !accompanyParts.length) return;
+    const sourceRef = src.upload ? { upload: src.upload } : src.library ? { library: src.library, file: src.file } : src;
+    setAccompanyError("");
+    pauseMainPlayer();
+    stopStemPlayback();
+    try {
+      await accompanyJob.submit("music", "accompany", {
+        source: sourceRef,
+        sourceName: src.name || activeAccompanyItem?.params?.sourceName || "",
+        style: accompanyStyleText.trim().slice(0, 200),
+        styles: accompanyStyles.slice(0, MUSIC_MAX_STYLES),
+        parts: accompanyParts,
+      });
+    } catch (e) {
+      setAccompanyError(e.message);
+    }
+  };
+
   const runningForSong = stemsJob.running && stemsTargetRef.current?.type === "song" && stemsTargetRef.current?.songId === song?.id;
   const runningForImport = stemsJob.running && stemsTargetRef.current?.type === "import";
-  const showRepaint = Boolean(song && repaintOpen && !importStemsOpen);
+  const showRepaint = Boolean(song && repaintOpen && !importStemsOpen && !accompanyOpen);
   const showSongStems = Boolean(
-    song && !importStemsOpen && !repaintOpen && (stemsOpen || runningForSong || (songStems && stemsDismissedId !== song.id)),
+    song && !importStemsOpen && !accompanyOpen && !repaintOpen && (stemsOpen || runningForSong || (songStems && stemsDismissedId !== song.id)),
   );
+  const showImportStems = Boolean(importStemsOpen && !accompanyOpen);
+  const showAccompany = Boolean(accompanyOpen);
   const highlightRange = showRepaint && repaintRange ? repaintRange : song?.result?.range || null;
 
   const presetValues = useMemo(
@@ -629,6 +787,9 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
                       setRepaintOpen(false);
                       setRepaintRange(null);
                       setImportStemsOpen(false);
+                      setAccompanyOpen(false);
+                      setActiveAccompanyItem(null);
+                      setToolsMenuOpen(false);
                       setStemsDismissedId(null);
                       setStemsOpen(true);
                     }
@@ -637,14 +798,61 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
             >
               <SlidersHorizontal size={18} /> {runningForSong ? t("正在分轨…") : t("分轨")}
             </button>
-            <button type="button" className="stems-import-trigger stems-import-inline" onClick={openImportStems}>
-              <UploadSimple size={15} /> {t("导入歌曲分轨")}
-            </button>
+            <div className="audio-tools-menu stems-import-inline" ref={toolsMenuRef}>
+              <button
+                type="button"
+                className={
+                  toolsMenuOpen || showImportStems || showAccompany
+                    ? "stems-import-trigger is-active"
+                    : "stems-import-trigger"
+                }
+                aria-haspopup="menu"
+                aria-expanded={toolsMenuOpen}
+                onClick={() => setToolsMenuOpen((v) => !v)}
+              >
+                <UploadSimple size={15} />
+                <span>{t("处理本地音频")}</span>
+                <CaretDown size={13} />
+              </button>
+              {toolsMenuOpen ? (
+                <div className="audio-tools-dropdown" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={showImportStems ? "is-active" : ""}
+                    onClick={openImportStems}
+                  >
+                    <SlidersHorizontal size={15} />
+                    <span>{t("导入歌曲分轨")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={showAccompany ? "is-active" : ""}
+                    onClick={openAccompany}
+                  >
+                    <MusicNotesPlus size={15} />
+                    <span>{t("给我的录音配伴奏")}</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
         ) : (
           <div className="stems-import-bar">
-            <button type="button" className="stems-import-trigger" onClick={openImportStems}>
+            <button
+              type="button"
+              className={showImportStems ? "stems-import-trigger is-active" : "stems-import-trigger"}
+              onClick={openImportStems}
+            >
               <SlidersHorizontal size={15} /> {t("导入自己的歌分轨")}
+            </button>
+            <button
+              type="button"
+              className={showAccompany ? "stems-import-trigger is-active" : "stems-import-trigger"}
+              onClick={openAccompany}
+            >
+              <MusicNotesPlus size={15} /> {t("给我的录音配伴奏")}
             </button>
           </div>
         )}
@@ -696,7 +904,7 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
           />
         ) : null}
 
-        {importStemsOpen ? (
+        {showImportStems ? (
           <StemsPanel
             importMode
             importSource={importSource}
@@ -723,11 +931,43 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
           />
         ) : null}
 
-        {recent.length || standaloneStems.length ? (
+        {showAccompany ? (
+          <AccompanyPanel
+            source={accompanySource}
+            onSourceChange={(val) => {
+              setAccompanySource(val);
+              if (val) setActiveAccompanyItem(null);
+            }}
+            styles={accompanyStyles}
+            onStylesChange={setAccompanyStyles}
+            styleText={accompanyStyleText}
+            onStyleTextChange={setAccompanyStyleText}
+            parts={accompanyParts}
+            onPartsChange={setAccompanyParts}
+            resultItem={activeAccompanyItem}
+            language={uiLang}
+            job={accompanyJob}
+            running={accompanyJob.running}
+            magentaInstalled={magentaInstalled}
+            serviceReady={serviceReady}
+            onModelsChanged={onModelsChanged}
+            onStart={startAccompany}
+            onDownload={save}
+            onClose={() => {
+              setAccompanyOpen(false);
+              setActiveAccompanyItem(null);
+            }}
+            onPlayStart={pauseMainPlayer}
+            stopSignal={stopStemsSignal}
+            error={accompanyError}
+          />
+        ) : null}
+
+        {recent.length || standaloneStems.length || accompanyItems.length ? (
           <div className="recent-strip recent-strip-flat" aria-label={t("最近生成")}>
             <button
               type="button"
-              className={song || activeStemsItem ? "recent-item recent-examples" : "recent-item recent-examples is-active"}
+              className={song || activeStemsItem || activeAccompanyItem ? "recent-item recent-examples" : "recent-item recent-examples is-active"}
               onClick={() => selectSong(null)}
             >
               <strong><Sparkle size={14} weight="fill" /> {t("示例")}</strong>
@@ -748,6 +988,17 @@ export function MusicPage({ active = true, features, serviceReady, onModelsChang
               >
                 <strong><SlidersHorizontal size={13} /> {item.title || t("分轨")}</strong>
                 <span>{t("分轨")}{item.result?.duration ? ` · ${formatDuration(item.result.duration)}` : ""}</span>
+              </button>
+            ))}
+            {accompanyItems.slice(0, 4).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={activeAccompanyItem?.id === item.id ? "recent-item recent-item-stems is-active" : "recent-item recent-item-stems"}
+                onClick={() => openAccompanyItem(item)}
+              >
+                <strong><MusicNotesPlus size={13} /> {item.title || t("配伴奏")}</strong>
+                <span>{t("配伴奏")}{item.result?.duration ? ` · ${formatDuration(item.result.duration)}` : ""}</span>
               </button>
             ))}
           </div>

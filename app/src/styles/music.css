@@ -983,3 +983,223 @@
   font-size: 12px;
   line-height: 1.45;
 }
+
+/* ---- Local audio tools dropdown & AccompanyPanel ---- */
+.stems-import-trigger.is-active {
+  color: var(--text);
+  border-color: var(--text);
+  background: var(--surface-hover);
+}
+
+.audio-tools-menu {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.audio-tools-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  min-width: 196px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+.audio-tools-dropdown button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.audio-tools-dropdown button:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.audio-tools-dropdown button.is-active {
+  color: var(--text);
+  background: var(--panel-muted);
+  font-weight: 560;
+}
+
+.accompany-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.accompany-tip {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.accompany-styles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.accompany-style-search {
+  flex: 1;
+  max-width: 240px;
+}
+
+.accompany-panel .accompany-chips {
+  gap: 5px;
+}
+
+.accompany-chips .chip {
+  box-sizing: border-box;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  line-height: 22px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.accompany-chips .chip:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.accompany-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.accompany-style-input {
+  display: block;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 11px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: none;
+}
+
+.accompany-style-input:focus {
+  outline: none;
+}
+
+.accompany-parts-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.accompany-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.accompany-part-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.accompany-part-check:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.accompany-part-check.is-checked {
+  color: var(--text);
+  border-color: var(--text);
+  background: var(--surface);
+}
+
+.accompany-part-check:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.accompany-part-box {
+  width: 15px;
+  height: 15px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--on-accent);
+  flex: none;
+}
+
+.accompany-part-check.is-checked .accompany-part-box {
+  border-color: var(--text);
+  background: var(--text);
+}
+
+.accompany-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.accompany-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.accompany-result-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.accompany-retry-btn {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  gap: 5px;
+}

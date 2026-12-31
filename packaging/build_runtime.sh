@@ -35,8 +35,8 @@ done
 "${PIP[@]}" "$WHEELS"/*.whl
 rm -rf "$WHEELS"
 # mflux declares torch/opencv/matplotlib, but the pre-converted MLX weights we ship do not need them.
-"${PIP[@]}" --no-deps "mflux==0.20.0"
-"${PIP[@]}" filelock fonttools "huggingface-hub>=1.1.6,<2" "mlx>=0.32.0,<0.33" "numpy>=2" piexif "pillow>=12.3" \
+"${PIP[@]}" --no-deps "mflux==0.25.0"
+"${PIP[@]}" filelock fonttools "huggingface-hub>=1.1.6,<2" "mlx>=0.32.0,<0.33" "numpy>=2" piexif "pillow>=13" \
   platformdirs regex requests "safetensors>=0.4.4" sentencepiece toml tqdm "transformers>=5.5,<6" urllib3 protobuf pyyaml
 
 # A second mlx built for macOS 26 and later, which adds the M5 GPU acceleration. The service puts it
@@ -67,7 +67,8 @@ keep() {  # keep <built file> <cache path>
   [ -f "$CACHE/$2" ] || { echo "missing engine: build $1 first" >&2; exit 1; }
 }
 keep "$AC/build/macos-metal-release/bin/audiocpp_cli" audiocpp/audiocpp_cli
-[ -d "$AC/assets/framework/models/silero_vad" ] && cp -R "$AC/assets/framework/models/silero_vad" "$CACHE/audiocpp/assets/framework/models/"
+# The VAD weights change with the engine version, so they are only refreshed together with it.
+[ -f "$AC/build/macos-metal-release/bin/audiocpp_cli" ] && cp -R "$AC/assets/framework/models/silero_vad" "$CACHE/audiocpp/assets/framework/models/"
 [ -d "$CACHE/audiocpp/assets/framework/models/silero_vad" ] || { echo "missing silero_vad" >&2; exit 1; }
 keep "$ROOT/engines/llama.cpp/build-static/bin/llama-completion" llama-completion
 # stable-diffusion.cpp (Metal): Qwen-Image 2.1 and Qwen-Image-Edit run on it on the Mac too.
@@ -97,7 +98,7 @@ done || true)"
 [ -z "$local_libs" ] || { echo "links libraries from the build machine:" >&2; echo "$local_libs" >&2; exit 1; }
 # Every engine command must start with exactly the packages that ship.
 "$PY" -c "import pillow_heif"
-for engine in mflux-generate-z-image-turbo mflux-generate-flux2 mflux-generate-flux2-edit "ltx-2-mlx generate"; do
+for engine in mflux-generate-z-image-turbo mflux-generate-flux2 mflux-generate-flux2-edit mflux-generate-flux3-edit "ltx-2-mlx generate"; do
   # shellcheck disable=SC2086
   "$PY" -m localai_service.entry $engine --help >/dev/null || { echo "$engine does not start" >&2; exit 1; }
 done

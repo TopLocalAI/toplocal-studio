@@ -1,4 +1,4 @@
-"""Music module: ACE-Step 1.5 Turbo (standard), YuE2 (Chinese vocal), and HTDemucs (stems) through audio.cpp."""
+"""Music module: ACE-Step 1.5 Turbo, YuE2, HTDemucs (stems), and Magenta RealTime 3 (accompany) via audio.cpp."""
 import asyncio
 import json
 import math
@@ -100,6 +100,13 @@ REPAINT_MIN_SECONDS = 3.0
 REPAINT_MAX_SECONDS = 60.0
 REPAINT_CROSSFADE = 0.15
 REPAINT_SAMPLE_RATE = 48000
+ACCOMPANY_MIN_SECONDS = 3.0
+ACCOMPANY_MAX_SECONDS = 300.0
+ACCOMPANY_SAMPLE_RATE = 48000
+ACCOMPANY_STYLE_MAX_CHARS = 200
+# Magenta RealTime 3 expects target_role names joined in this fixed order.
+ACCOMPANY_ROLE_ORDER = ("bass", "drums", "other")
+ACCOMPANY_VALID_PARTS = set(ACCOMPANY_ROLE_ORDER)
 # These only change how the edges blend. Over 24 runs "aggressive" sang the new words most accurately
 # (0.71 against 0.63), and the original audio is put back outside the selection anyway.
 REPAINT_STRENGTHS = {
@@ -617,6 +624,169 @@ async def repaint(job: Job) -> dict:
         "language": lang,
         "parent": parent,
         "range": [round(start, 3), round(end, 3)],
+    }
+
+
+def _resolve_accompany_parts(raw_parts) -> tuple[list[str], str]:
+    if raw_parts is None:
+        selected = list(ACCOMPANY_ROLE_ORDER)
+    else:
+        if isinstance(raw_parts, str):
+            raw_parts = [raw_parts]
+        valid = {str(x).strip().lower() for x in raw_parts if str(x).strip().lower() in ACCOMPANY_VALID_PARTS}
+        selected = [role for role in ACCOMPANY_ROLE_ORDER if role in valid]
+    if not selected:
+        raise JobFailed(tr("请至少选择一种伴奏乐器"))
+    return selected, "+".join(selected)
+
+
+def _accompany_prompt(styles: list[str], style_text: str) -> str:
+    chosen = [s for s in styles if s not in VOCAL_STYLES]
+    style_parts = [STYLE_CAPTIONS.get(s, s) for s in chosen]
+    text = style_text.strip()[:ACCOMPANY_STYLE_MAX_CHARS]
+    segments: list[str] = []
+    if style_parts:
+        segments.append(", ".join(style_parts))
+    if text:
+        segments.append(text)
+    if not segments:
+        return "warm acoustic accompaniment, clean rhythm section"
+    return ". ".join(segments)
+
+
+async def accompany(job: Job) -> dict:
+    model = catalog.model_path("music.magenta")
+    if model is None:
+        raise JobFailed(tr("配伴奏模型未安装，请在设置里下载"))
+
+    p = job.params
+    selected_parts, target_role = _resolve_accompany_parts(p.get("parts"))
+    style_text = str(p.get("style") or "").strip()[:ACCOMPANY_STYLE_MAX_CHARS]
+    styles_raw = p.get("styles") or []
+    styles = [str(s) for s in styles_raw if str(s).strip()][:6]
+
+    raw_seed = p.get("seed")
+    if raw_seed is None or raw_seed == "":
+        seed = random.randint(0, 2**32 - 1)
+    else:
+        try:
+            seed = int(raw_seed)
+        except (TypeError, ValueError):
+            seed = random.randint(0, 2**32 - 1)
+        seed = max(0, min(2**32 - 1, seed))
+
+    ref = p.get("source")
+    source = uploads.resolve(ref)
+    base_name = _source_title(ref, source, p.get("sourceName"))
+    job.set_title("{name} · 配伴奏", name=base_name)
+    job.params = {
+        **p,
+        "style": style_text,
+        "styles": styles,
+        "parts": selected_parts,
+        "seed": seed,
+    }
+    job.save()
+
+    in48 = job.dir / "in48.wav"
+    raw_acc = job.dir / "acc.wav"
+    acc_wav = job.dir / "accompaniment.wav"
+    mix_wav = job.dir / "audio.wav"
+    try:
+        job.update(3, tr("正在读取音频"))
+        try:
+            # Magenta RealTime 3 requires 48 kHz input; other rates fail with a libsoxr error.
+            await job.run([
+                config.FFMPEG, "-y", "-v", "error", "-i", source, "-vn",
+                "-ac", "2", "-ar", str(ACCOMPANY_SAMPLE_RATE), "-c:a", "pcm_s16le", in48,
+            ], log_name="ffmpeg.log")
+        except RuntimeError:
+            raise JobFailed(tr("没有检测到有效的音频"))
+        if not in48.exists():
+            raise JobFailed(tr("没有检测到有效的音频"))
+        try:
+            with wave.open(str(in48)) as w:
+                in_frames = w.getnframes()
+                in_rate = w.getframerate()
+                duration = in_frames / in_rate if in_rate else 0.0
+        except (wave.Error, OSError):
+            in_frames = 0
+            duration = 0.0
+        if duration <= 0.0 or in_frames <= 0:
+            raise JobFailed(tr("没有检测到有效的音频"))
+        if duration < ACCOMPANY_MIN_SECONDS - 1e-6:
+            raise JobFailed(tr("录音时长不足 3 秒，无法配伴奏"))
+        if duration > ACCOMPANY_MAX_SECONDS + 1e-6:
+            raise JobFailed(tr("录音时长超过 5 分钟，请截取后再试"))
+
+        prompt_text = _accompany_prompt(styles, style_text)
+        cmd = [
+            config.AUDIOCPP_CLI,
+            "--family", "magenta_realtime_3",
+            "--task", "gen",
+            "--model", model,
+            "--audio", in48,
+            "--text", prompt_text,
+            "--request-option", f"target_role={target_role}",
+            "--request-option", f"seed={seed}",
+            "--out", raw_acc,
+            *system.audio_backend_args(),
+        ]
+        # Measured for a 45 s recording: 20 s on an RTX 5090 D, 122 s on an M2.
+        expected = max(8.0, duration * ((122.0 if config.IS_MAC else 20.0) / 45.0))
+        stop = asyncio.Event()
+        ticker = asyncio.create_task(_tick(job, expected, time.time(), stop, 10, 86,
+                                           ["正在加载配伴奏模型", "正在生成伴奏", "正在完成混音"]))
+        try:
+            await job.run(cmd, cwd=config.AUDIOCPP_ROOT, log_name="accompany.log")
+        finally:
+            stop.set()
+            await ticker
+        if not raw_acc.exists():
+            raise JobFailed(tr("生成完成，但没有找到音频文件"))
+
+        job.update(90, tr("正在混合原声与伴奏"))
+        norm = (
+            f"aresample={ACCOMPANY_SAMPLE_RATE},"
+            f"aformat=sample_rates={ACCOMPANY_SAMPLE_RATE}:channel_layouts=stereo,"
+            f"apad=whole_len={in_frames},atrim=start_sample=0:end_sample={in_frames}"
+        )
+        await job.run([
+            config.FFMPEG, "-y", "-v", "error", "-i", raw_acc,
+            "-af", f"{norm},alimiter=limit=0.891:level=false",
+            "-ac", "2", "-ar", str(ACCOMPANY_SAMPLE_RATE), "-c:a", "pcm_s16le", acc_wav,
+        ], log_name="ffmpeg.log")
+        if not acc_wav.exists():
+            raise JobFailed(tr("生成完成，但没有找到音频文件"))
+
+        mix_filter = (
+            f"[0:a][1:a]amix=inputs=2:duration=first:normalize=0,"
+            f"alimiter=limit=0.891:level=false,"
+            f"apad=whole_len={in_frames},atrim=start_sample=0:end_sample={in_frames}[out]"
+        )
+        await job.run([
+            config.FFMPEG, "-y", "-v", "error",
+            "-i", in48, "-i", acc_wav,
+            "-filter_complex", mix_filter,
+            "-map", "[out]",
+            "-ac", "2", "-ar", str(ACCOMPANY_SAMPLE_RATE), "-c:a", "pcm_s16le", mix_wav,
+        ], log_name="ffmpeg.log")
+        if not mix_wav.exists():
+            raise JobFailed(tr("生成完成，但没有找到音频文件"))
+    finally:
+        in48.unlink(missing_ok=True)
+        raw_acc.unlink(missing_ok=True)
+
+    job.update(95, tr("正在完成音频文件"))
+    m4a = job.dir / "audio.m4a"
+    await media.finish_audio(job, mix_wav, m4a)
+    return {
+        "audio": "audio.m4a",
+        "wav": "audio.wav",
+        "accompaniment": "accompaniment.wav",
+        "duration": await media.probe_duration(m4a),
+        "engine": "magenta",
+        "parts": selected_parts,
     }
 
 

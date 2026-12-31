@@ -17,7 +17,7 @@ Offline, private, no account, no credits.
 
 ## What you can make
 
-**🖼 [Images](https://localaiimage.com/)** — Describe it in one sentence; text inside the picture comes out right. Edit any picture with one more sentence.
+**🖼 [Images](https://localaiimage.com/)** — Describe it in one sentence; text inside the picture comes out right. Edit any picture with one more sentence, or combine it with up to three reference images.
 
 ![One sentence to make it, one to edit it](https://cdn.sci-draw.com/toplocal-studio/patreon/image-edit.jpg)
 
@@ -25,11 +25,11 @@ Offline, private, no account, no credits.
 
 ![A still image brought to life](https://cdn.sci-draw.com/toplocal-studio/patreon/video.jpg)
 
-**🎵 [Music](https://localaimusic.com/)** — A whole song with lyrics and vocals from one sentence, or from your own lyrics. Split any song into vocals, drums, bass and other instruments.
+**🎵 [Music](https://localaimusic.com/)** — A whole song with lyrics and vocals from one sentence, or from your own lyrics. Split any song into vocals, drums, bass and other instruments, or add a backing track to your own recording.
 
 ![A song from one sentence](https://cdn.sci-draw.com/toplocal-studio/patreon/music.jpg)
 
-**🎙 [Voice & audio](https://localaiaudio.com/)** — Natural voiceovers in English, French and Chinese, voice cloning from a few seconds of audio, and transcription with subtitles.
+**🎙 [Voice & audio](https://localaiaudio.com/)** — Natural voiceovers in English, French and Chinese, voice cloning from a few seconds of audio, new voices from a written description, and transcription with subtitles.
 
 ## Why people use it
 
@@ -37,7 +37,7 @@ Offline, private, no account, no credits.
 - **Offline** — download a model once, then create without internet.
 - **No subscription, no credits** — make as much as your computer can.
 - **Runs on normal computers** — Apple Silicon Macs with 16 GB, or Windows PCs with a graphics card.
-- **Open models** — Z-Image, Qwen-Image-Edit, FLUX.2 klein, LTX-2.5, ACE-Step, YuE, HTDemucs, Kokoro, Qwen3-TTS, Qwen3-ASR, one click to download.
+- **Open models** — Z-Image, Qwen-Image-Edit, FLUX 3 Image Klein, FLUX.2 klein, LTX-2.5, Wan2.2 5B (Windows), ACE-Step, YuE, Magenta RealTime 3, HTDemucs, Kokoro, Qwen3-TTS, Ming 3.0, Qwen3-ASR, one click to download.
 
 ## Get it
 

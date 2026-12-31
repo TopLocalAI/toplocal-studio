@@ -839,3 +839,383 @@ def test_no_lone_last_word_line():
     assert len(cues) == 2 and all(15 < len(line) <= 60 for _, _, line in cues)
     assert " ".join(line for _, _, line in cues) == text
     assert cues[0][1] <= cues[1][0]
+
+
+# ---- Ming 3.0 TTS & Voice Design tests ----
+
+MING_MODEL_REL = "audio/Ming-3.0-TTS-0.5B-GGUF/ming-3.0-tts-0.5b-q8_0.gguf"
+
+
+def _req_options(cmd: list[str]) -> list[str]:
+    return [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--request-option" and i + 1 < len(cmd)]
+
+
+def test_ming_clon_presets_clone_languages_and_library_ref(monkeypatch, tmp_path):
+    _setup_dirs(monkeypatch, tmp_path)
+    _install_fake_model(MING_MODEL_REL)
+    _install_fake_model("audio/Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf")
+    _install_fake_model("audio/Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf")
+
+    commands = []
+    asr_reply = {"text": "Bonjour tout le monde."}
+
+    async def fake_run(self, cmd, *, cwd=None, log_name="engine.log", on_line=None, env=None):
+        cmd_str = [str(c) for c in cmd]
+        commands.append(cmd_str)
+        if "--task" in cmd_str and cmd_str[cmd_str.index("--task") + 1] == "asr":
+            return f"text_output={asr_reply['text']}\n"
+        if "--out" in cmd_str:
+            Path(cmd_str[cmd_str.index("--out") + 1]).write_bytes(b"RIFF")
+        return ""
+
+    async def fake_finish(job, wav, m4a):
+        m4a.write_bytes(b"m4a")
+
+    async def fake_probe(path):
+        return 2.4
+
+    async def fake_to_wav16k(job, src, dest):
+        _write_mono_wav(dest, seconds=5.0)
+        return 5.0
+
+    monkeypatch.setattr(Job, "run", fake_run)
+    monkeypatch.setattr(media, "finish_audio", fake_finish)
+    monkeypatch.setattr(media, "probe_duration", fake_probe)
+    monkeypatch.setattr(speech, "to_wav16k", fake_to_wav16k)
+
+    # 1. French preset + Chinese text + auto language -> Ming clon with language=zh.
+    job_fr_zh = Job(
+        module="speech", task="synthesize",
+        params={"text": "今天我们在巴黎测试多语言配音。", "voice": {"preset": "fr_femme_douce"}, "model": "speech.ming"},
+    )
+    res_fr_zh = asyncio.run(speech.synthesize(job_fr_zh))
+    cmd = commands[-1]
+    assert cmd[cmd.index("--family") + 1] == "ming3_tts"
+    assert cmd[cmd.index("--task") + 1] == "clon"
+    assert cmd[cmd.index("--voice-ref") + 1] == str(config.ASSETS_DIR / "voices" / "fr_femme_douce.wav")
+    opts = _req_options(cmd)
+    assert f"reference_text={EXPECTED_FRENCH_REF_TEXT}" in opts
+    assert "language=zh" in opts
+    assert res_fr_zh["engine"] == "ming3_tts"
+    assert res_fr_zh["language"] == "zh"
+
+    # 2. French big numbers still run through _speakable on Ming.
+    commands.clear()
+    job_fr_num = Job(
+        module="speech", task="synthesize",
+        params={"text": "Le budget est de 2 500 euros.", "voice": {"preset": "fr_homme_grave"}, "model": "speech.ming", "language": "fr"},
+    )
+    asyncio.run(speech.synthesize(job_fr_num))
+    cmd_num = commands[-1]
+    assert cmd_num[cmd_num.index("--text") + 1] == "Le budget est de deux mille cinq cents euros."
+    assert "language=fr" in _req_options(cmd_num)
+
+    # 3. Chinese preset uses Kokoro _preset_reference + Ming clon for Spanish.
+    commands.clear()
+    job_zh_es = Job(
+        module="speech", task="synthesize",
+        params={"text": "Hola a todos, bienvenidos.", "voice": {"preset": "zf_xiaoxiao"}, "model": "speech.ming", "language": "es"},
+    )
+    res_zh_es = asyncio.run(speech.synthesize(job_zh_es))
+    assert any("kokoro_tts" in c for c in commands)
+    cmd_es = [c for c in commands if "ming3_tts" in c][-1]
+    assert cmd_es[cmd_es.index("--task") + 1] == "clon"
+    assert f"reference_text={speech.PRESET_REF_TEXT}" in _req_options(cmd_es)
+    assert "language=es" in _req_options(cmd_es)
+    assert res_zh_es["engine"] == "ming3_tts"
+    assert res_zh_es["language"] == "es"
+
+    # 4. Clone voice with Japanese (kana) & Korean (hangul) auto-detection, including {library, file} ref.
+    lib_id = "abcdef123456"
+    _write_mono_wav(config.LIBRARY_DIR / lib_id / "speech.wav", seconds=5.0)
+    commands.clear()
+    job_ja = Job(
+        module="speech", task="synthesize",
+        params={"text": "今日はいい天気ですね。", "voice": {"clone": {"library": lib_id, "file": "speech.wav"}}, "model": "speech.ming"},
+    )
+    res_ja = asyncio.run(speech.synthesize(job_ja))
+    cmd_ja = [c for c in commands if "ming3_tts" in c][-1]
+    assert "language=ja" in _req_options(cmd_ja)
+    assert "reference_text=Bonjour tout le monde." in _req_options(cmd_ja)
+    assert res_ja["language"] == "ja"
+
+    commands.clear()
+    job_ko = Job(
+        module="speech", task="synthesize",
+        params={"text": "안녕하세요, 만나서 반갑습니다.", "voice": {"clone": {"library": lib_id, "file": "speech.wav"}}, "model": "speech.ming"},
+    )
+    res_ko = asyncio.run(speech.synthesize(job_ko))
+    cmd_ko = [c for c in commands if "ming3_tts" in c][-1]
+    assert "language=ko" in _req_options(cmd_ko)
+    assert res_ko["language"] == "ko"
+
+
+def test_ming_vdes_and_missing_model_and_limits(monkeypatch, tmp_path):
+    _setup_dirs(monkeypatch, tmp_path)
+    _install_fake_model("audio/Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-q8_0.gguf")
+
+    # 1. voice.design when Ming is NOT installed raises JobFailed prompting to download.
+    job_no_ming = Job(
+        module="speech", task="synthesize",
+        params={"text": "你好世界", "voice": {"design": "沉稳的中年男声纪录片旁白"}, "model": "speech.tts"},
+    )
+    with pytest.raises(JobFailed) as exc_info:
+        asyncio.run(speech.synthesize(job_no_ming))
+    assert "Ming 3.0" in str(exc_info.value)
+
+    # 2. Empty or >200 char design description raises JobFailed.
+    _install_fake_model(MING_MODEL_REL)
+    for bad in ("   ", "声" * 201):
+        with pytest.raises(JobFailed):
+            asyncio.run(speech.synthesize(Job(module="speech", task="synthesize", params={"text": "你好", "voice": {"design": bad}})))
+
+    # 3. voice.design with non-ming model automatically uses Ming (--task vdes, verbatim instruct, no voice-ref).
+    commands = []
+
+    async def fake_run(self, cmd, *, cwd=None, log_name="engine.log", on_line=None, env=None):
+        cmd_str = [str(c) for c in cmd]
+        commands.append(cmd_str)
+        if "--out" in cmd_str:
+            Path(cmd_str[cmd_str.index("--out") + 1]).write_bytes(b"RIFF")
+        return ""
+
+    async def fake_finish(job, wav, m4a):
+        m4a.write_bytes(b"m4a")
+
+    async def fake_probe(path):
+        return 3.0
+
+    monkeypatch.setattr(Job, "run", fake_run)
+    monkeypatch.setattr(media, "finish_audio", fake_finish)
+    monkeypatch.setattr(media, "probe_duration", fake_probe)
+
+    instruct = "A warm, calm female storyteller with gentle pacing"
+    job_vdes = Job(
+        module="speech", task="synthesize",
+        params={"text": "Bonjour à tous, bienvenue dans notre histoire.", "voice": {"design": instruct}, "model": "speech.tts"},
+    )
+    res_vdes = asyncio.run(speech.synthesize(job_vdes))
+    assert len(commands) == 1
+    cmd = commands[0]
+    assert cmd[cmd.index("--family") + 1] == "ming3_tts"
+    assert cmd[cmd.index("--task") + 1] == "vdes"
+    assert "--voice-ref" not in cmd
+    opts = _req_options(cmd)
+    assert f"instruct={instruct}" in opts
+    assert "language=fr" in opts
+    assert not any(o.startswith("reference_text=") for o in opts)
+    assert res_vdes["engine"] == "ming3_tts"
+    assert res_vdes["language"] == "fr"
+
+
+@pytest.mark.parametrize("lang", ["pt", "it", "ru"])
+def test_ming_rejects_unsupported_languages(monkeypatch, tmp_path, lang):
+    _setup_dirs(monkeypatch, tmp_path)
+    _install_fake_model(MING_MODEL_REL)
+
+    for voice in ({"preset": "fr_femme_pro"}, {"design": "沉稳男声"}):
+        job = Job(
+            module="speech", task="synthesize",
+            params={"text": "Test sentence", "voice": voice, "model": "speech.ming", "language": lang},
+        )
+        with pytest.raises(JobFailed) as exc_info:
+            asyncio.run(speech.synthesize(job))
+        assert "Qwen3-TTS" in str(exc_info.value)
+
+
+def test_ming_auto_selection_and_zh_french_override(monkeypatch, tmp_path):
+    _setup_dirs(monkeypatch, tmp_path)
+    _install_fake_model(MING_MODEL_REL)
+    _install_fake_model("audio/Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-q8_0.gguf")
+    _install_fake_model("audio/Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf")
+    _install_fake_model("audio/Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf")
+
+    commands = []
+    asr_reply = {"text": "Bonjour à tous."}
+
+    async def fake_run(self, cmd, *, cwd=None, log_name="engine.log", on_line=None, env=None):
+        cmd_str = [str(c) for c in cmd]
+        commands.append(cmd_str)
+        if "--task" in cmd_str and cmd_str[cmd_str.index("--task") + 1] == "asr":
+            return f"text_output={asr_reply['text']}\n"
+        if "--out" in cmd_str:
+            Path(cmd_str[cmd_str.index("--out") + 1]).write_bytes(b"RIFF")
+        return ""
+
+    async def fake_finish(job, wav, m4a):
+        m4a.write_bytes(b"m4a")
+
+    async def fake_probe(path):
+        return 2.0
+
+    async def fake_to_wav16k(job, src, dest):
+        _write_mono_wav(dest, seconds=5.0)
+        return 5.0
+
+    monkeypatch.setattr(Job, "run", fake_run)
+    monkeypatch.setattr(media, "finish_audio", fake_finish)
+    monkeypatch.setattr(media, "probe_duration", fake_probe)
+    monkeypatch.setattr(speech, "to_wav16k", fake_to_wav16k)
+
+    # 1. French preset reading Chinese / English / Spanish with no model -> auto Ming.
+    for text, lang, expected_lang in [
+        ("你好，很高兴认识大家。", "", "zh"),
+        ("Hello everyone, welcome to the show.", "", "en"),
+        ("Hola mundo, bienvenidos.", "es", "es"),
+    ]:
+        res = asyncio.run(speech.synthesize(Job(
+            module="speech", task="synthesize",
+            params={"text": text, "voice": {"preset": "fr_femme_douce"}, "language": lang},
+        )))
+        assert res["engine"] == "ming3_tts"
+        assert res["language"] == expected_lang
+
+    # 2. French preset reading French with no model -> stays on Qwen3-TTS.
+    res_same = asyncio.run(speech.synthesize(Job(
+        module="speech", task="synthesize",
+        params={"text": "Bonjour tout le monde, bienvenue à Paris.", "voice": {"preset": "fr_femme_douce"}},
+    )))
+    assert res_same["engine"] == "qwen3_tts"
+
+    # 3. French preset reading Chinese: Qwen3-TTS garbles it, so Ming takes over even when Qwen was picked.
+    res_explicit = asyncio.run(speech.synthesize(Job(
+        module="speech", task="synthesize",
+        params={"text": "你好世界", "voice": {"preset": "fr_femme_douce"}, "model": "speech.tts"},
+    )))
+    assert res_explicit["engine"] == "ming3_tts"
+
+    # 4. French preset reading Portuguese (unsupported by Ming) with no model -> stays on Qwen3-TTS.
+    res_pt = asyncio.run(speech.synthesize(Job(
+        module="speech", task="synthesize",
+        params={"text": "Olá mundo", "voice": {"preset": "fr_femme_douce"}, "language": "pt"},
+    )))
+    assert res_pt["engine"] == "qwen3_tts"
+
+    # 5. Chinese preset reading French when Ming IS installed -> uses Ming instead of erroring.
+    res_zh_fr = asyncio.run(speech.synthesize(Job(
+        module="speech", task="synthesize",
+        params={"text": "Bonjour Paris, il y a 2 500 invités.", "voice": {"preset": "zf_xiaoxiao"}, "language": "fr"},
+    )))
+    assert res_zh_fr["engine"] == "ming3_tts"
+    assert res_zh_fr["language"] == "fr"
+
+    # 6. Chinese preset reading pure Chinese / mixed zh+en -> preserves Kokoro / Qwen3-TTS.
+    res_zh_pure = asyncio.run(speech.synthesize(Job(
+        module="speech", task="synthesize",
+        params={"text": "今天天气真好，我们出去走走吧。", "voice": {"preset": "zf_xiaoxiao"}},
+    )))
+    assert res_zh_pure["engine"] == "kokoro"
+
+    res_zh_mixed = asyncio.run(speech.synthesize(Job(
+        module="speech", task="synthesize",
+        params={"text": "今天我们测试 TopLocal Studio 的配音", "voice": {"preset": "zf_xiaoxiao"}},
+    )))
+    assert res_zh_mixed["engine"] == "qwen3_tts"
+
+    # 7. Cloned French voice reading Chinese (no model) -> auto Ming; reading French -> Qwen3-TTS.
+    upload_id = "9988776655443322"
+    _write_mono_wav(config.UPLOADS_DIR / f"{upload_id}.wav", seconds=5.0)
+    res_clone_cross = asyncio.run(speech.synthesize(Job(
+        module="speech", task="synthesize",
+        params={"text": "你好，这是跨语言声音克隆测试。", "voice": {"clone": {"upload": upload_id}}},
+    )))
+    assert res_clone_cross["engine"] == "ming3_tts"
+    assert res_clone_cross["language"] == "zh"
+
+    res_clone_same = asyncio.run(speech.synthesize(Job(
+        module="speech", task="synthesize",
+        params={"text": "Bonjour à tous, bienvenue à Paris.", "voice": {"clone": {"upload": upload_id}}},
+    )))
+    assert res_clone_same["engine"] == "qwen3_tts"
+
+
+def test_ming_long_text_chunking_and_real_ffmpeg_concat(monkeypatch, tmp_path):
+    _setup_dirs(monkeypatch, tmp_path)
+    _install_fake_model(MING_MODEL_REL)
+
+    real_run = Job.run
+    ming_cmds = []
+
+    async def fake_run(self, cmd, *, cwd=None, log_name="engine.log", on_line=None, env=None):
+        cmd_str = [str(c) for c in cmd]
+        if "--family" in cmd_str and cmd_str[cmd_str.index("--family") + 1] == "ming3_tts":
+            ming_cmds.append(cmd_str)
+            out_path = Path(cmd_str[cmd_str.index("--out") + 1])
+            _write_mono_wav(out_path, seconds=0.8, rate=24000)
+            return ""
+        # Let real ffmpeg run for concatenation and m4a encoding.
+        return await real_run(self, cmd, cwd=cwd, log_name=log_name, on_line=on_line, env=env)
+
+    monkeypatch.setattr(Job, "run", fake_run)
+
+    # 1. Long Chinese text in design mode: chunk 0 uses vdes, chunks 1..N-1 clone chunk 0 with its text.
+    zh_sentence = "清晨的阳光洒在安静的街道上，行人们开始了一天的忙碌生活。"  # 28 chars
+    long_zh = zh_sentence * 25  # 700 chars -> 3 chunks (<= 300 chars each)
+    job_design = Job(
+        module="speech", task="synthesize",
+        params={"text": long_zh, "voice": {"design": "沉稳的中年男声纪录片旁白"}},
+    )
+    res_design = asyncio.run(speech.synthesize(job_design))
+    assert res_design["engine"] == "ming3_tts"
+    assert len(ming_cmds) == 3
+    first_cmd = ming_cmds[0]
+    first_text = first_cmd[first_cmd.index("--text") + 1]
+    first_out = first_cmd[first_cmd.index("--out") + 1]
+    assert first_cmd[first_cmd.index("--task") + 1] == "vdes"
+    assert "instruct=沉稳的中年男声纪录片旁白" in _req_options(first_cmd)
+    assert len(first_text) <= 300
+    for later_cmd in ming_cmds[1:]:
+        assert later_cmd[later_cmd.index("--task") + 1] == "clon"
+        assert later_cmd[later_cmd.index("--voice-ref") + 1] == first_out
+        assert f"reference_text={first_text}" in _req_options(later_cmd)
+        assert len(later_cmd[later_cmd.index("--text") + 1]) <= 300
+    assert "".join(c[c.index("--text") + 1] for c in ming_cmds) == long_zh
+    # 3 * 0.8s + 2 * 0.2s = 2.8s
+    assert res_design["duration"] == pytest.approx(2.8, abs=0.15)
+    assert (job_design.dir / "speech.wav").is_file()
+    assert (job_design.dir / "speech.m4a").is_file()
+    assert not (job_design.dir / "ming_chunks").exists()
+
+    # 2. Long Latin text in clon mode: chunks <= 600 chars, all use clon with the preset ref.
+    ming_cmds.clear()
+    en_sentence = "The morning train crosses the valley while the mist lifts above the hills."
+    long_en = " ".join([en_sentence] * 18)  # ~1313 chars -> 3 chunks (<= 600 chars each)
+    job_latin = Job(
+        module="speech", task="synthesize",
+        params={"text": long_en, "voice": {"preset": "fr_documentaire"}, "model": "speech.ming", "language": "en"},
+    )
+    res_latin = asyncio.run(speech.synthesize(job_latin))
+    assert res_latin["engine"] == "ming3_tts"
+    assert len(ming_cmds) == 3
+    for cmd in ming_cmds:
+        assert cmd[cmd.index("--task") + 1] == "clon"
+        assert cmd[cmd.index("--voice-ref") + 1] == str(config.ASSETS_DIR / "voices" / "fr_documentaire.wav")
+        assert len(cmd[cmd.index("--text") + 1]) <= 600
+    assert " ".join(c[c.index("--text") + 1] for c in ming_cmds) == long_en
+    assert res_latin["duration"] == pytest.approx(2.8, abs=0.15)
+    assert not (job_latin.dir / "ming_chunks").exists()
+
+
+@pytest.mark.parametrize("text, lang", [
+    ("Señoras y señores, el equipo presentará el tráiler.", "es"), ("El equipo no viene con los niños por la noche", "es"),
+    ("Wir gehen heute mit der Gruppe und das ist schön.", "de"), ("Bonjour à tous, bienvenue à Abidjan.", "fr"),
+    ("Ladies and gentlemen, welcome to the show.", "en"), ("各位来宾", "zh"), ("こんにちは世界", "ja"), ("안녕하세요", "ko"),
+])
+def test_detect_tts_language(text, lang):
+    assert speech._detect_tts_language(text) == lang
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("票价 2500 法郎", "票价 两千五百 法郎"),
+    ("12,500元", "一万二千五百元"),
+    ("共120000人", "共十二万人"),
+    ("100200和1005", "十万零二百和一千零五"),
+    ("20000500", "两千万零五百"),
+    ("300001000", "三亿零一千"),
+    ("2026年上映", "二零二六年上映"),
+    ("1500.5米", "一千五百点五米"),
+    ("电话13800138000，型号A3200，25岁", "电话13800138000，型号A3200，25岁"),
+    ("010-88886666", "010-88886666"),
+])
+def test_chinese_numbers_are_spelled_out(text, expected):
+    assert speech._speakable(text, "zh") == expected

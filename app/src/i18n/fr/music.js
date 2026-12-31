@@ -207,4 +207,23 @@ export default {
   "结束时间必须大于开始时间": "La fin doit être postérieure au début.",
   "选段时长不能少于 3 秒": "Le passage sélectionné doit durer au moins 3 secondes.",
   "选段时长不能超过 60 秒": "Le passage sélectionné ne peut pas dépasser 60 secondes.",
+
+  // AccompanyPanel & LibraryPage accompany
+  "给我的录音配伴奏": "Accompagner un enregistrement",
+  "配伴奏": "Accompagnement",
+  "配伴奏失败": "Échec de la génération de l'accompagnement",
+  "处理本地音频": "Audio local",
+  "选择人声或乐器录音": "Choisir un enregistrement vocal ou instrumental",
+  "有清楚节拍的人声或吉他录音效果最好": "Meilleur résultat avec un chant ou une guitare au rythme bien marqué",
+  "伴奏风格描述（可选）": "Description du style (facultatif)",
+  "例如：温暖木吉他与轻快爵士鼓，100 BPM，轻松律动":
+    "Ex. : guitare acoustique chaleureuse et batterie jazz légère, 100 BPM, groove détendu",
+  "伴奏声部": "Pistes d'accompagnement",
+  "其他乐器": "Autres instruments",
+  "请至少选择一种伴奏乐器": "Veuillez sélectionner au moins un instrument d'accompagnement.",
+  "生成伴奏": "Générer l'accompagnement",
+  "正在配伴奏…": "Génération de l'accompagnement…",
+  "正在生成伴奏…": "Génération de l'accompagnement…",
+  "合成版": "Mix complet",
+  "再来一次": "Nouvelle version",
 };

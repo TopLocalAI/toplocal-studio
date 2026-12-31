@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowsClockwise, DownloadSimple, FilmSlate, MagicWand, PencilSimple, Sparkle } from "@phosphor-icons/react";
+import { ArrowsClockwise, CaretDown, CaretRight, DownloadSimple, FilmSlate, MagicWand, PencilSimple, Sparkle, X } from "@phosphor-icons/react";
 import { api, fileUrl, saveResult } from "../api";
 import { AspectPicker } from "../components/AspectPicker";
 import { SourcePicker } from "../components/SourcePicker";
@@ -16,6 +16,17 @@ import { useTaskModel } from "../hooks/useTaskModel";
 import { Toast, useToast } from "../components/Toast";
 import { useJob } from "../hooks/useJob";
 import { t } from "../i18n";
+import "../styles/image.css";
+
+const MAX_REFERENCES = 3;
+const FLUX3_MODEL = "image.flux3";
+
+const toReferenceParam = (ref) => {
+  if (!ref) return null;
+  if (ref.upload) return { upload: ref.upload };
+  if (ref.library && ref.file) return { library: ref.library, file: ref.file };
+  return null;
+};
 
 const ASPECTS = ["1:1", "4:3", "3:4", "4:5", "16:9", "9:16"];
 const SIZES = [
@@ -84,6 +95,8 @@ export function ImagePage({ active = true, features, serviceReady, onAnimate, on
   const [aspect, setAspect] = useState("1:1");
   const [size, setSize] = useState("standard");
   const [source, setSource] = useState(null);
+  const [references, setReferences] = useState([]);
+  const [refsOpen, setRefsOpen] = useState(false);
   const [current, setCurrent] = useState(null);
   const [recent, setRecent] = useState([]);
   const [error, setError] = useState("");
@@ -93,6 +106,7 @@ export function ImagePage({ active = true, features, serviceReady, onAnimate, on
   const [genModel, setGenModel] = useTaskModel("image.generate", tasks["image.generate"]);
   const [editModel, setEditModel] = useTaskModel("image.edit", tasks["image.edit"]);
   const selected = mode === "generate" ? genModel : editModel;
+  const isFlux3Edit = mode === "edit" && editModel?.model === FLUX3_MODEL;
   const createReady = Boolean(genModel?.installed);
   const writerReady = Boolean(models.find((m) => m.id === "llm.writer")?.installed);
   const editReady = Boolean(editModel?.installed);
@@ -124,7 +138,18 @@ export function ImagePage({ active = true, features, serviceReady, onAnimate, on
       if (mode === "generate") {
         await job.submit("image", "generate", { text, styles, aspect, size, model: genModel?.model, ...overrides });
       } else {
-        await job.submit("image", "edit", { text: editText, source, size, model: editModel?.model, ...overrides });
+        // Only FLUX 3 accepts extra reference images; omit them for other edit models.
+        const refParams = isFlux3Edit
+          ? references.map(toReferenceParam).filter(Boolean).slice(0, MAX_REFERENCES)
+          : [];
+        await job.submit("image", "edit", {
+          text: editText,
+          source,
+          size,
+          model: editModel?.model,
+          ...(refParams.length ? { references: refParams } : {}),
+          ...overrides,
+        });
       }
     } catch (e) {
       setError(e.message);
@@ -166,6 +191,16 @@ export function ImagePage({ active = true, features, serviceReady, onAnimate, on
     if (!current) return;
     setMode("edit");
     setSource(currentAsSource());
+    setReferences([]);
+  };
+
+  const addReference = (next) => {
+    if (!next) return;
+    setReferences((prev) => [...prev, next].slice(0, MAX_REFERENCES));
+  };
+
+  const removeReference = (index) => {
+    setReferences((prev) => prev.filter((_, i) => i !== index));
   };
 
   const canRun =
@@ -234,6 +269,64 @@ export function ImagePage({ active = true, features, serviceReady, onAnimate, on
             <div className="field-group">
               <span className="field-label">{t("要修改的图片")}</span>
               <SourcePicker value={source} onChange={setSource} label={t("上传一张图片")} />
+              {isFlux3Edit ? (
+                <div className="image-refs-box">
+                  <div className="image-refs-head">
+                    <button
+                      type="button"
+                      className="image-refs-toggle"
+                      aria-expanded={refsOpen}
+                      onClick={() => setRefsOpen((v) => !v)}
+                    >
+                      {refsOpen ? <CaretDown size={14} /> : <CaretRight size={14} />}
+                      <span>{t("添加参考图（可选，最多 3 张）")}</span>
+                      {references.length ? <em className="image-refs-badge">{references.length}/{MAX_REFERENCES}</em> : null}
+                    </button>
+                    {references.length && !refsOpen ? (
+                      <button
+                        type="button"
+                        className="image-refs-clear"
+                        onClick={() => setReferences([])}
+                        title={t("清空参考图")}
+                        aria-label={t("清空参考图")}
+                      >
+                        <X size={14} />
+                      </button>
+                    ) : null}
+                  </div>
+                  <p className="image-refs-hint">{t("例如把第 2 张图里的衣服穿到第 1 张图的人身上")}</p>
+                  {refsOpen ? (
+                    <div className="image-refs-body">
+                      {references.length ? (
+                        <div className="image-refs-list">
+                          {references.map((ref, idx) => (
+                            <div key={`${ref.upload || `${ref.library}-${ref.file}`}-${idx}`} className="image-refs-item">
+                              <span className="image-refs-tag">{t("第 {n} 张", { n: idx + 2 })}</span>
+                              <SourcePicker
+                                compact
+                                value={ref}
+                                onChange={(val) => {
+                                  if (!val) removeReference(idx);
+                                }}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                      {references.length < MAX_REFERENCES ? (
+                        <div className="image-refs-picker">
+                          <SourcePicker
+                            compact
+                            value={null}
+                            onChange={addReference}
+                            label={t("添加参考图")}
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
             <PromptBox
               id="img-edit"

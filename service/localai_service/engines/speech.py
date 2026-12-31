@@ -9,7 +9,8 @@ Retime: aligns edited transcript text back onto existing word timestamps without
 Clean: separates voice from background music/noise with HTDemucs and remuxes video when present.
 
 Synthesize: Chinese preset voices use Kokoro (fast). Mixed Latin text, cloned voices,
-explicit non-Chinese languages, and bundled French preset voices go through Qwen3-TTS.
+explicit non-Chinese languages, and bundled French preset voices go through Qwen3-TTS;
+Ming 3.0 handles cross-lingual synthesis, voice design, and explicit `speech.ming` requests.
 """
 import asyncio
 import difflib
@@ -26,7 +27,7 @@ import cn2an
 from .. import catalog, config, procs, system, uploads
 from ..i18n import tr
 from ..jobs import Job, JobCancelled, JobFailed
-from . import media
+from . import llm, media
 
 VAD_MODEL = "assets/framework/models/silero_vad"  # relative to AUDIOCPP_ROOT
 SR = 16000
@@ -56,6 +57,10 @@ QWEN_LANGUAGES = {
     "ko": "Korean",
 }
 TTS_LANGUAGES = {k: v for k, v in QWEN_LANGUAGES.items() if k != "yue"}
+MING_LANGUAGES = {"zh", "en", "ja", "ko", "de", "fr", "es"}
+MING_CHUNK_LIMIT_CJK = 300
+MING_CHUNK_LIMIT_LATIN = 600
+MING_CHUNK_GAP_SECONDS = 0.2
 SENSE_LANGUAGES = {"", "zh", "en", "yue", "ja", "ko"}
 
 KOKORO_VOICES = {
@@ -79,6 +84,9 @@ FRENCH_VOICES = {
 
 _HANZI = re.compile(r"[\u4e00-\u9fff]")
 _KANA = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]")
+_HANGUL = re.compile(r"[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]")
+_MING_SENTENCE_SPLIT = re.compile(r"([。！？][”’\"'»）)\]]*|[.!?][\"'”’»）)\]]*(?=\s+|$))")
+_MING_CLAUSE_SPLIT = re.compile(r"([，；：、]|[,;:](?=\s+|$))")
 
 
 _FR_UNITS = ("zéro un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize "
@@ -117,8 +125,53 @@ def _french_number(n: int) -> str:
 _FR_BIG_NUMBER = re.compile(r"(?<![\w.,])(?<!\d[ \u00a0\u202f])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{4,12})(?:,(\d{1,2}))?(?![\w]|[.,]\d|[ \u00a0\u202f]\d)")
 
 
+_ZH_DIGITS = "零一二三四五六七八九"
+
+
+def _chinese_number(n: int) -> str:
+    """0 to 999 999 999 999 in words (2500 → 两千五百, 100200 → 十万零二百)."""
+    def group(g: int) -> str:
+        out, gap = "", False
+        for size, unit in ((1000, "千"), (100, "百"), (10, "十"), (1, "")):
+            digit = g // size % 10
+            if digit:
+                out += ("零" if gap and out else "") + _ZH_DIGITS[digit] + unit
+            gap = not digit
+        return out
+
+    if n == 0:
+        return "零"
+    words, rest, skipped = "", n, False
+    for size, unit in ((10**8, "亿"), (10**4, "万"), (1, "")):
+        head, rest = divmod(rest, size)
+        if head:
+            words += ("零" if words and (skipped or head < 1000) else "") + group(head) + unit
+        skipped = not head
+    words = re.sub(r"^一十", "十", words)
+    return re.sub(r"^二(?=[千万亿])", "两", words)
+
+
+# A four-digit year, or 1 000 and up with or without thousands commas and decimals. Not phone numbers or codes.
+_ZH_YEAR = re.compile(r"(?<![\w.,-])([12]\d{3})(?=\s*年)", re.ASCII)
+_ZH_BIG_NUMBER = re.compile(r"(?<![\w.,-])(\d{1,3}(?:,\d{3})+|\d{4,9})(?:\.(\d{1,4}))?(?![\w-]|[.,]\d)", re.ASCII)
+
+
+def _speakable_zh(text: str) -> str:
+    def words(m: re.Match) -> str:
+        digits = m.group(1).replace(",", "")
+        if digits.startswith("0") or len(digits) > 12:
+            return m.group(0)
+        tail = "点" + "".join(_ZH_DIGITS[int(d)] for d in m.group(2)) if m.group(2) else ""
+        return _chinese_number(int(digits)) + tail
+
+    text = _ZH_YEAR.sub(lambda m: "".join(_ZH_DIGITS[int(d)] for d in m.group(1)), text)
+    return _ZH_BIG_NUMBER.sub(words, text)
+
+
 def _speakable(text: str, lang: str) -> str:
-    """Spell out large numbers in French: the model garbles them as digits (12 500, 8 200 000)."""
+    """Spell out large numbers in French and Chinese: the models garble them as digits (12 500, 2500)."""
+    if lang == "zh":
+        return _speakable_zh(text)
     if lang != "fr":
         return text
 
@@ -1101,6 +1154,192 @@ async def _preset_reference(job: Job, voice: str) -> tuple[Path, str]:
     return cache, PRESET_REF_TEXT
 
 
+_SPANISH_WORDS = re.compile(r"\b(?:el|los|las|una|del|con|para|por|muy|esta|pero|como|y|no|se)\b")
+_GERMAN_WORDS = re.compile(r"\b(?:der|die|das|und|ist|nicht|ein|eine|mit|wir|ich|sie|auf|für|zu)\b")
+
+
+def _detect_tts_language(text: str) -> str:
+    """Detect language for Ming TTS when auto: kana→ja, hangul→ko, else llm.detect_language."""
+    if _KANA.search(text):
+        return "ja"
+    if _HANGUL.search(text):
+        return "ko"
+    if _HANZI.search(text):
+        return "zh"
+    if re.search(r"[ñ¿¡]", text, re.I) or len(set(_SPANISH_WORDS.findall(text.lower()))) >= 3:
+        return "es"
+    if "ß" in text or len(set(_GERMAN_WORDS.findall(text.lower()))) >= 3:
+        return "de"
+    return llm.detect_language(text, lyrics=True)
+
+
+def _split_by_delim(text: str, pattern: re.Pattern) -> list[str]:
+    pieces = pattern.split(text)
+    out: list[str] = []
+    for i in range(0, len(pieces), 2):
+        body = pieces[i]
+        delim = pieces[i + 1] if i + 1 < len(pieces) else ""
+        item = (body + delim).strip()
+        if item:
+            out.append(item)
+    return out
+
+
+def _ming_chunk_limit(text: str, lang: str) -> int:
+    if lang in ("zh", "ja", "ko") or _HANZI.search(text) or _KANA.search(text) or _HANGUL.search(text):
+        return MING_CHUNK_LIMIT_CJK
+    return MING_CHUNK_LIMIT_LATIN
+
+
+def _split_long_piece(piece: str, limit: int, is_cjk: bool) -> list[str]:
+    if len(piece) <= limit:
+        return [piece]
+    clauses = _split_by_delim(piece, _MING_CLAUSE_SPLIT)
+    joiner = "" if is_cjk else " "
+    out: list[str] = []
+    buf = ""
+    for clause in clauses:
+        if len(clause) > limit:
+            if buf:
+                out.append(buf)
+                buf = ""
+            if not is_cjk and " " in clause:
+                for line in _wrap_words(clause, limit):
+                    if len(line) <= limit:
+                        out.append(line)
+                    else:
+                        out.extend(line[i:i + limit] for i in range(0, len(line), limit))
+            else:
+                out.extend(clause[i:i + limit] for i in range(0, len(clause), limit))
+        elif buf and len(buf) + len(joiner) + len(clause) > limit:
+            out.append(buf)
+            buf = clause
+        else:
+            buf = f"{buf}{joiner}{clause}" if buf else clause
+    if buf:
+        out.append(buf)
+    return out
+
+
+def _split_ming_chunks(text: str, lang: str) -> list[str]:
+    """Split long text on sentence boundaries so each Ming call stays within a stable length."""
+    text = text.strip()
+    limit = _ming_chunk_limit(text, lang)
+    is_cjk = limit == MING_CHUNK_LIMIT_CJK
+    if len(text) <= limit:
+        return [text]
+
+    sentences: list[str] = []
+    for para in re.split(r"\r?\n+", text):
+        para = para.strip()
+        if not para:
+            continue
+        for sent in _split_by_delim(para, _MING_SENTENCE_SPLIT):
+            sentences.extend(_split_long_piece(sent, limit, is_cjk))
+
+    joiner = "" if is_cjk else " "
+    chunks: list[str] = []
+    buf = ""
+    for sent in sentences:
+        if buf and len(buf) + len(joiner) + len(sent) > limit:
+            chunks.append(buf)
+            buf = sent
+        else:
+            buf = f"{buf}{joiner}{sent}" if buf else sent
+    if buf:
+        chunks.append(buf)
+    return chunks or [text[:limit]]
+
+
+async def _concat_wavs(job: Job, parts: list[Path], out: Path, gap: float = MING_CHUNK_GAP_SECONDS) -> None:
+    """Concatenate WAV chunks with a short silence gap between consecutive chunks."""
+    if len(parts) == 1:
+        parts[0].replace(out)
+        return
+    cmd: list = [config.FFMPEG, "-y", "-v", "error"]
+    for part in parts:
+        cmd += ["-i", part]
+    filters = [f"[{i}:a]apad=pad_dur={gap}[a{i}]" for i in range(len(parts) - 1)]
+    concat_in = "".join(f"[a{i}]" for i in range(len(parts) - 1)) + f"[{len(parts) - 1}:a]"
+    filters.append(f"{concat_in}concat=n={len(parts)}:v=0:a=1[out]")
+    cmd += ["-filter_complex", ";".join(filters), "-map", "[out]", "-c:a", "pcm_s16le", out]
+    await job.run(cmd, log_name="ffmpeg.log")
+
+
+async def _prepare_clone_reference(job: Job, clone_ref) -> tuple[Path, str]:
+    ref = job.dir / "voice-ref.wav"
+    job.update(5, tr("正在分析参考声音"))
+    dur = await to_wav16k(job, uploads.resolve(clone_ref), ref)
+    if dur < 3:
+        raise JobFailed(tr("参考录音太短，请提供 5 到 20 秒的清晰人声"))
+    if dur > 30:
+        await job.run([config.FFMPEG, "-y", "-v", "error", "-i", ref, "-t", "20", str(ref) + ".cut.wav"],
+                      log_name="ffmpeg.log")
+        Path(str(ref) + ".cut.wav").replace(ref)
+    ref_text = await _reference_text(job, ref)
+    return ref, ref_text
+
+
+async def _synthesize_ming(
+    job: Job,
+    model: Path,
+    text: str,
+    tts_lang: str,
+    wav: Path,
+    *,
+    design: str | None = None,
+    ref: Path | None = None,
+    ref_text: str = "",
+) -> None:
+    speakable = _speakable(text, tts_lang)
+    chunks = _split_ming_chunks(speakable, tts_lang)
+
+    def _chunk_cmd(chunk: str, out_wav: Path, *, use_design: bool, ref_wav: Path | None, ref_txt: str) -> list:
+        if use_design:
+            return [
+                "--family", "ming3_tts", "--task", "vdes", "--model", model,
+                "--request-option", f"instruct={design}",
+                "--text", chunk, "--request-option", f"language={tts_lang}", "--out", out_wav,
+            ]
+        return [
+            "--family", "ming3_tts", "--task", "clon", "--model", model,
+            "--voice-ref", ref_wav, "--request-option", f"reference_text={ref_txt}",
+            "--text", chunk, "--request-option", f"language={tts_lang}", "--out", out_wav,
+        ]
+
+    if len(chunks) == 1:
+        job.update(20, tr("正在朗读"))
+        cmd = _chunk_cmd(chunks[0], wav, use_design=(design is not None), ref_wav=ref, ref_txt=ref_text)
+        await job.run(_cli(*cmd), cwd=config.AUDIOCPP_ROOT, log_name="tts.log")
+        return
+
+    chunks_dir = job.dir / "ming_chunks"
+    chunks_dir.mkdir(exist_ok=True)
+    part_wavs: list[Path] = []
+    try:
+        first_wav: Path | None = None
+        for idx, chunk in enumerate(chunks):
+            job.update(20 + 70 * idx / len(chunks), tr("正在朗读"))
+            part_wav = chunks_dir / f"chunk_{idx:03d}.wav"
+            if design is not None and idx == 0:
+                cmd = _chunk_cmd(chunk, part_wav, use_design=True, ref_wav=None, ref_txt="")
+            elif design is not None:
+                # Reuse the first designed chunk as the cloning reference so voice identity stays consistent.
+                cmd = _chunk_cmd(chunk, part_wav, use_design=False, ref_wav=first_wav, ref_txt=chunks[0])
+            else:
+                cmd = _chunk_cmd(chunk, part_wav, use_design=False, ref_wav=ref, ref_txt=ref_text)
+            await job.run(_cli(*cmd), cwd=config.AUDIOCPP_ROOT, log_name="tts.log")
+            if not part_wav.exists():
+                raise JobFailed(tr("生成完成，但没有找到音频"))
+            if idx == 0:
+                first_wav = part_wav
+            part_wavs.append(part_wav)
+        job.update(91, tr("正在拼接音频"))
+        await _concat_wavs(job, part_wavs, wav)
+    finally:
+        shutil.rmtree(chunks_dir, ignore_errors=True)
+
+
 async def synthesize(job: Job) -> dict:
     p = job.params
     text = str(p.get("text", "")).strip()
@@ -1109,62 +1348,127 @@ async def synthesize(job: Job) -> dict:
     if len(text) > 5000:
         raise JobFailed(tr("一次最多朗读 5000 字，请分段生成"))
     voice = p.get("voice") or {}
-    preset = voice.get("preset")
+    has_design = "design" in voice and voice.get("design") is not None
+    design = str(voice.get("design") or "").strip() if has_design else None
+    if has_design:
+        if not design:
+            raise JobFailed(tr("请输入音色描述"))
+        if len(design) > 200:
+            raise JobFailed(tr("音色描述最多 200 字"))
+    preset = None if has_design else voice.get("preset")
+    req_model = str(p.get("model") or "").strip()
     req_lang = str(p.get("language") or "").strip().lower()
     lang = req_lang if req_lang in TTS_LANGUAGES else ""
     is_zh_preset = preset in KOKORO_VOICES
     is_fr_preset = preset in FRENCH_VOICES
 
-    # Chinese preset voices produce severe word errors on French; block early with a clear hint.
-    if lang == "fr" and is_zh_preset:
-        raise JobFailed(tr("中文音色暂不支持朗读法语，请改选法语音色或使用自己的录音"))
+    ming_model = catalog.model_path("speech.ming")
+    ming_available = ming_model is not None
+
+    use_ming = has_design or req_model == "speech.ming"
+
+    # Chinese preset voices reading French switch to Ming when installed; otherwise keep the old error.
+    if lang == "fr" and is_zh_preset and not use_ming:
+        if ming_available:
+            use_ming = True
+        else:
+            raise JobFailed(tr("中文音色暂不支持朗读法语，请改选法语音色或使用自己的录音"))
+
+    # Auto-select Ming on cross-lingual preset synthesis when no model was explicitly requested.
+    if not use_ming and not req_model and ming_available and (is_zh_preset or is_fr_preset):
+        voice_lang = "fr" if is_fr_preset else "zh"
+        target_lang = lang or _detect_tts_language(text)
+        if target_lang != voice_lang and target_lang in MING_LANGUAGES:
+            use_ming = True
+
+    # In tests Qwen3-TTS garbled these languages with a French reference voice, whichever model was picked.
+    if not use_ming and is_fr_preset:
+        target_lang = lang or _detect_tts_language(text)
+        if target_lang in ("zh", "ja", "ko", "es"):
+            if ming_available:
+                use_ming = True
+            elif target_lang == "zh":
+                raise JobFailed(tr("法语音色朗读中文需要 Ming 3.0，请在设置里下载，或改选中文音色"))
+
+    if use_ming:
+        if ming_model is None:
+            raise JobFailed(tr("Ming 3.0 配音模型未安装，请在设置里下载"))
+        if lang and lang not in MING_LANGUAGES:
+            raise JobFailed(tr("Ming 3.0 暂不支持该语言，请改用 Qwen3-TTS"))
 
     job.set_title("配音 · {text}", text=text[:14])
     job.save()
     wav = job.dir / "speech.wav"
     has_latin = bool(re.search(r"[A-Za-z]{2,}", text))
 
-    # Kokoro reads Chinese preset voices fastest but skips Latin words; Qwen3-TTS handles
-    # French presets, cloned voices, explicit non-Chinese languages, and mixed Latin text.
-    if is_zh_preset and lang in ("", "zh") and not has_latin and p.get("model") != "speech.tts":
+    if use_ming:
+        tts_lang = lang or _detect_tts_language(text)
+        if has_design:
+            ref, ref_text = None, ""
+        elif is_fr_preset:
+            ref = config.ASSETS_DIR / "voices" / f"{preset}.wav"
+            if not ref.exists():
+                raise JobFailed(tr("法语参考音频文件缺失"))
+            _, ref_text = FRENCH_VOICES[preset]
+        elif is_zh_preset:
+            job.update(8, tr("正在准备音色"))
+            ref, ref_text = await _preset_reference(job, preset)
+        else:
+            ref, ref_text = await _prepare_clone_reference(job, voice.get("clone"))
+        await _synthesize_ming(job, ming_model, text, tts_lang, wav, design=design, ref=ref, ref_text=ref_text)
+        engine = "ming3_tts"
+        result_lang = tts_lang
+    elif is_zh_preset and lang in ("", "zh") and not has_latin and req_model != "speech.tts":
+        # Kokoro reads Chinese preset voices fastest but skips Latin words.
         job.update(20, tr("正在朗读"))
         await _kokoro(job, text, preset, wav)
         engine = "kokoro"
         result_lang = lang or "zh"
     else:
-        model = catalog.model_path("speech.tts")
-        if model is None:
-            raise JobFailed(tr("配音模型未安装，请在设置里下载"))
+        qwen_model = catalog.model_path("speech.tts")
         if is_fr_preset:
+            if qwen_model is None:
+                raise JobFailed(tr("配音模型未安装，请在设置里下载"))
             ref = config.ASSETS_DIR / "voices" / f"{preset}.wav"
             if not ref.exists():
                 raise JobFailed(tr("法语参考音频文件缺失"))
             _, ref_text = FRENCH_VOICES[preset]
             tts_lang = lang or "fr"
+            run_ming_clone = False
         elif is_zh_preset:
+            if qwen_model is None:
+                raise JobFailed(tr("配音模型未安装，请在设置里下载"))
             job.update(8, tr("正在准备音色"))
             ref, ref_text = await _preset_reference(job, preset)
             tts_lang = lang
+            run_ming_clone = False
         else:
-            ref = job.dir / "voice-ref.wav"
-            job.update(5, tr("正在分析参考声音"))
-            dur = await to_wav16k(job, uploads.resolve(voice.get("clone")), ref)
-            if dur < 3:
-                raise JobFailed(tr("参考录音太短，请提供 5 到 20 秒的清晰人声"))
-            if dur > 30:
-                await job.run([config.FFMPEG, "-y", "-v", "error", "-i", ref, "-t", "20", str(ref) + ".cut.wav"],
-                              log_name="ffmpeg.log")
-                Path(str(ref) + ".cut.wav").replace(ref)
-            ref_text = await _reference_text(job, ref)
-            tts_lang = lang
-        job.update(20, tr("正在朗读"))
-        cmd = ["--task", "tts", "--family", "qwen3_tts", "--model", model, "--voice-ref", ref,
-               "--reference-text", ref_text, "--text", _speakable(text, tts_lang), "--out", wav]
-        if tts_lang:
-            cmd += ["--language", TTS_LANGUAGES[tts_lang]]
-        await job.run(_cli(*cmd), cwd=config.AUDIOCPP_ROOT, log_name="tts.log")
-        engine = "qwen3_tts"
-        result_lang = tts_lang
+            if qwen_model is None and not (not req_model and ming_available):
+                raise JobFailed(tr("配音模型未安装，请在设置里下载"))
+            ref, ref_text = await _prepare_clone_reference(job, voice.get("clone"))
+            target_lang = lang or _detect_tts_language(text)
+            run_ming_clone = bool(
+                not req_model and ming_available and ref_text
+                and _detect_tts_language(ref_text) != target_lang
+                and target_lang in MING_LANGUAGES
+            )
+            tts_lang = target_lang if run_ming_clone else lang
+
+        if run_ming_clone:
+            await _synthesize_ming(job, ming_model, text, tts_lang, wav, design=None, ref=ref, ref_text=ref_text)
+            engine = "ming3_tts"
+            result_lang = tts_lang
+        else:
+            if qwen_model is None:
+                raise JobFailed(tr("配音模型未安装，请在设置里下载"))
+            job.update(20, tr("正在朗读"))
+            cmd = ["--task", "tts", "--family", "qwen3_tts", "--model", qwen_model, "--voice-ref", ref,
+                   "--reference-text", ref_text, "--text", _speakable(text, tts_lang), "--out", wav]
+            if tts_lang:
+                cmd += ["--language", TTS_LANGUAGES[tts_lang]]
+            await job.run(_cli(*cmd), cwd=config.AUDIOCPP_ROOT, log_name="tts.log")
+            engine = "qwen3_tts"
+            result_lang = tts_lang
 
     if not wav.exists():
         raise JobFailed(tr("生成完成，但没有找到音频"))

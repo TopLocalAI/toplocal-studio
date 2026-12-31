@@ -164,13 +164,48 @@ QWEN_EDIT = {
 }
 MODELS.append(QWEN_EDIT)
 
+FLUX3_NOTE = ("FLUX Kommunity 许可证：年收入低于 500 万美元的个人和公司可以商用生成的作品；公开发布前请自行审核内容，并按当地法律标注 AI 生成。This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc.")
+_FLUX3 = {"id": "image.flux3", "short": "FLUX 3", "module": "image", "name": "FLUX 3 Image Klein", "license": "FLUX Kommunity License",
+          "licenseUrl": "https://huggingface.co/black-forest-labs/flux-3-image-klein", "licenseNote": FLUX3_NOTE}
+# Best editor in the 20-image identity comparison: ArcFace 0.83 at 8 steps, 0.77 for Qwen Edit, 0.63 for klein 9B.
+if config.DIFFUSION_ENGINE == "mlx":
+    MODELS.append(_FLUX3 | {
+        "engine": "mflux", "sources": [{"repo": "mflux-community/flux-3-image-klein-mflux-q4", "exclude": r"\.(png|jpg)$", "dest": "image/mlx/flux3-klein-q4"}],
+        "files": ["image/mlx/flux3-klein-q4/transformer"], "sizeBytes": int(5.0 * GB)})
+else:
+    MODELS += [_FLUX3 | {
+        "engine": "stable-diffusion.cpp",
+        "sources": [{"repo": "unsloth/flux-3-image-klein-GGUF", "include": r"^flux-3-image-klein-Q8_0\.gguf$", "dest": "image/sdcpp/flux3"},
+                    {"repo": "Qwen/Qwen3-VL-4B-Instruct-GGUF", "include": r"^Qwen3VL-4B-Instruct-Q4_K_M\.gguf$", "dest": "image/sdcpp/flux3"}, _FLUX2_VAE],
+        "parts": {"diffusion": "image/sdcpp/flux3/flux-3-image-klein-Q8_0.gguf", "llm": "image/sdcpp/flux3/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+                  "vae": "image/sdcpp/vae-flux2/flux2-vae.safetensors"},
+        "sizeBytes": 8_926_000_000},
+        # Small video model for graphics cards with about 10 GB: peaked at 8–9 GB for 5 s at 480p. No sound.
+        {"id": "video.wan5b", "short": "Wan2.2 5B", "module": "video", "name": "Wan2.2 5B Turbo", "engine": "stable-diffusion.cpp",
+         "sources": [{"repo": "QuantStack/Wan2.2-TI2V-5B-GGUF", "include": r"^Wan2\.2-TI2V-5B-Q8_0\.gguf$", "dest": "video/wan2.2-5b"},
+                     {"repo": "hum-ma/Wan2.2-TI2V-5B-Turbo-GGUF", "include": r"^Wan22_TI2V_5B_Turbo_lora_rank_64_fp16\.safetensors$", "dest": "video/wan2.2-5b"},
+                     {"repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged", "sub": "split_files/vae", "include": r"^wan2\.2_vae\.safetensors$", "dest": "video/wan2.2-5b"},
+                     {"repo": "city96/umt5-xxl-encoder-gguf", "include": r"^umt5-xxl-encoder-Q8_0\.gguf$", "dest": "video/wan2.2-5b"}],
+         "parts": {"diffusion": "video/wan2.2-5b/Wan2.2-TI2V-5B-Q8_0.gguf", "lora": "video/wan2.2-5b/Wan22_TI2V_5B_Turbo_lora_rank_64_fp16.safetensors",
+                   "vae": "video/wan2.2-5b/wan2.2_vae.safetensors", "t5": "video/wan2.2-5b/umt5-xxl-encoder-Q8_0.gguf"},
+         "sizeBytes": 13_180_000_000, "license": "Apache-2.0"}]
+MODELS += [
+    {"id": "speech.ming", "short": "Ming 3.0", "module": "speech", "name": "Ming 3.0 TTS 0.5B", "engine": "audio.cpp",
+     "sources": [{"repo": "audio-cpp/Ming-3.0-TTS-0.5B-GGUF", "include": r"q8_0\.gguf$", "dest": "audio/Ming-3.0-TTS-0.5B-GGUF"}],
+     "files": ["audio/Ming-3.0-TTS-0.5B-GGUF/ming-3.0-tts-0.5b-q8_0.gguf"], "sizeBytes": 1_742_280_896, "license": "MIT"},
+    {"id": "music.magenta", "short": "Magenta RT 3", "module": "music", "name": "Magenta RealTime 3", "engine": "audio.cpp",
+     "sources": [{"repo": "audio-cpp/Magenta-RealTime-3-GGUF", "include": r"^magenta-rt3-base-q8_0\.gguf$", "dest": "music/magenta-rt3"}],
+     "files": ["music/magenta-rt3/magenta-rt3-base-q8_0.gguf"], "sizeBytes": 3_590_000_000, "license": "CC BY 4.0",
+     "licenseUrl": "https://huggingface.co/google/magenta-realtime-3", "licenseNote": "Magenta RealTime 3 采用 CC BY 4.0：可以商用，发布作品时请注明使用了 Google Magenta RealTime 3。"},
+]
+
 # What each license allows commercially, shown next to the model. "limited" means allowed with
 # conditions stated in licenseNote.
 COMMERCIAL = {
     "llm.writer": "yes", "music.ace": "yes", "music.yue2": "no", "music.stems": "yes",
     "speech.asr": "yes", "speech.asr-hq": "yes", "speech.asr-fast": "limited", "speech.aligner": "yes", "speech.tts-fast": "yes", "speech.tts": "yes",
-    "image.zimage": "yes", "image.klein4b": "yes", "image.klein9b": "no", "image.qwen21": "no", "image.qwenedit": "yes",
-    "video.ltx25": "limited",
+    "image.zimage": "yes", "image.klein4b": "yes", "image.klein9b": "no", "image.qwen21": "no", "image.qwenedit": "yes", "image.flux3": "limited",
+    "video.ltx25": "limited", "video.wan5b": "yes", "speech.ming": "yes", "music.magenta": "limited",
 }
 
 # Features the UI offers. `minTier` is the memory class that can run them (see system.tier).
@@ -179,7 +214,7 @@ FEATURES = [
     {"id": "music.chinese", "module": "music", "name": "写歌 · 中文精唱", "models": ["music.yue2"], "minTier": "16"},
     {"id": "music.writer", "module": "music", "name": "一句话写词", "models": ["llm.writer"], "minTier": "16"},
     {"id": "image.create", "module": "image", "name": "文字生成图片", "models": ["image.zimage"], "minTier": "16"},
-    {"id": "image.edit", "module": "image", "name": "图片编辑", "models": ["image.klein9b"], "anyOf": ["image.qwenedit", "image.klein9b", "image.klein4b"], "minTier": "32"},
+    {"id": "image.edit", "module": "image", "name": "图片编辑", "models": ["image.klein9b"], "anyOf": ["image.flux3", "image.qwenedit", "image.klein9b", "image.klein4b"], "minTier": "32"},
     {"id": "video.create", "module": "video", "name": "文字 / 图片生成视频", "models": ["video.ltx25"], "minTier": "32"},
     {"id": "speech.transcribe", "module": "speech", "name": "语音转文字", "models": ["speech.asr"], "minTier": "16"},
     {"id": "speech.synthesize", "module": "speech", "name": "文字转语音 / 声音克隆",
@@ -199,7 +234,8 @@ TASKS = {
         {"model": "image.qwen21", "strength": "画质最高，光影和细节最真实，书法字最好（较慢，仅限非商用）", "speed": "约 2 分钟", "minTier": "32"},
     ],
     "image.edit": [
-        {"model": "image.qwenedit", "strength": "换场景、换衣服时人物最像本人，适合保持角色一致", "speed": "独立显卡约 1 分钟", "minTier": "32"},
+        {"model": "image.flux3", "strength": "人物最像本人，速度也快，换场景、换衣服首选", "speed": "独立显卡约 15 秒"},
+        {"model": "image.qwenedit", "strength": "人物相似度高，没有收入限制，可以放心商用", "speed": "独立显卡约 1 分钟", "minTier": "32"},
         {"model": "image.klein9b", "strength": "改图最准，原图细节保留最好", "speed": "约 40 秒", "minTier": "32"},
         {"model": "image.klein4b", "strength": "速度快，16 GB 电脑也能用", "speed": "约 20 秒"},
     ],
@@ -209,6 +245,9 @@ TASKS = {
     "music.generate": [
         {"model": "music.ace", "strength": "速度快、风格多，可以设定时长，中文、英文、法文都能唱", "speed": "1 分钟歌曲约 40 秒"},
         {"model": "music.yue2", "strength": "中文咬字最准，时长跟随歌词（仅限非商用）", "speed": "约 1 分钟"},
+    ],
+    "music.accompany": [
+        {"model": "music.magenta", "strength": "给人声或乐器录音配上鼓、贝斯和其他乐器", "speed": "1 分钟录音约半分钟"},
     ],
     "music.stems": [
         {"model": "music.stems", "strength": "把歌曲分成人声、鼓、贝斯和其他乐器", "speed": "1 分钟歌曲约 20 秒"},
@@ -221,14 +260,19 @@ TASKS = {
     "speech.synthesize": [
         {"model": "speech.tts-fast", "strength": "速度最快，中文预设音色；遇到英文自动换用 Qwen3-TTS", "speed": "几秒"},
         {"model": "speech.tts", "strength": "更自然，支持法语、中英混读和声音克隆", "speed": "十几秒"},
+        {"model": "speech.ming", "strength": "七种语言配音，用一句话描述就能设计音色", "speed": "十几秒"},
     ],
 }
 
 
 if config.DIFFUSION_ENGINE == "mlx":
-    # Qwen Edit has no fast path on the Mac: one picture took 20 minutes on an M2 with 24 GB, so
-    # klein stays the recommended editor there.
-    TASKS["image.edit"].append(TASKS["image.edit"].pop(0) | {"speed": "Mac 上较慢：M2 约 20 分钟，芯片越强越快"})
+    # Measured on an M2 with 24 GB: FLUX 3 took 5 minutes, Qwen Edit 20, so Qwen goes last.
+    TASKS["music.accompany"][0]["speed"] = "1 分钟录音：M2 约 3 分钟，芯片越强越快"
+    TASKS["image.edit"][0]["speed"] = "M2 约 5 分钟，芯片越强越快"
+    TASKS["image.edit"].append(TASKS["image.edit"].pop(1) | {"speed": "Mac 上较慢：M2 约 20 分钟，芯片越强越快"})
+else:
+    TASKS["video.generate"].append({"model": "video.wan5b", "strength": "显存 10 GB 左右的显卡也能生成，速度快，画面稳定，成片无声",
+                                    "speed": "5 秒视频约 40 秒", "minTier": "32"})
 
 
 def task_model(task: str, requested, mem_gb: float):

@@ -1,4 +1,4 @@
-"""Unit tests for engines/music.py (styles, arrangement, language, stems)."""
+"""Unit tests for engines/music.py (styles, arrangement, language, stems, repaint, accompany)."""
 import asyncio
 import json
 import math
@@ -662,3 +662,232 @@ def test_repaint_validation_boundaries(monkeypatch, tmp_path):
     _write_tone_wav(config.UPLOADS_DIR / f"{short_id}.wav", seconds=2.0, freq=440.0)
     with pytest.raises(JobFailed):
         asyncio.run(music.repaint(Job("music", "repaint", {"source": {"upload": short_id}, "start": 0.0, "end": 3.0})))
+
+
+def _write_silent_wav(path: Path, *, seconds: float, rate: int = 8000, channels: int = 1) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    n = int(rate * seconds)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * channels * n)
+
+
+def _request_options(cmd: list[str]) -> list[str]:
+    return [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--request-option" and i + 1 < len(cmd)]
+
+
+@pytest.mark.parametrize(
+    ("parts_param", "expected_role", "expected_parts"),
+    [
+        (None, "bass+drums+other", ["bass", "drums", "other"]),
+        (["drums"], "drums", ["drums"]),
+        (["bass"], "bass", ["bass"]),
+        (["other"], "other", ["other"]),
+        (["drums", "bass"], "bass+drums", ["bass", "drums"]),
+        (["other", "bass"], "bass+other", ["bass", "other"]),
+        (["other", "drums"], "drums+other", ["drums", "other"]),
+        (["other", "drums", "bass"], "bass+drums+other", ["bass", "drums", "other"]),
+    ],
+)
+def test_accompany_command_all_part_combinations(monkeypatch, tmp_path, parts_param, expected_role, expected_parts):
+    _setup_dirs(monkeypatch, tmp_path)
+    model_path = _install_fake_model("music/magenta-rt3/magenta-rt3-base-q8_0.gguf")
+
+    upload_id = "0123456789abcdef"
+    _write_tone_wav(config.UPLOADS_DIR / f"{upload_id}.wav", seconds=4.0, freq=220.0, rate=48000, channels=2, amp=0.25)
+
+    captured = {}
+
+    async def fake_run(self, cmd, *, cwd=None, log_name="engine.log", on_line=None, env=None):
+        cmd_str = [str(c) for c in cmd]
+        if cmd_str[0] == str(config.AUDIOCPP_CLI):
+            captured["cmd"] = cmd_str
+            captured["cwd"] = cwd
+            _write_tone_wav(Path(cmd_str[cmd_str.index("--out") + 1]), seconds=4.0, freq=440.0, rate=48000, channels=2)
+            return ""
+        # Mock ffmpeg outputs for fast command-matrix testing.
+        out_path = Path(cmd_str[-1])
+        _write_tone_wav(out_path, seconds=4.0, freq=330.0, rate=48000, channels=2)
+        return ""
+
+    async def fake_finish(job, wav, m4a):
+        m4a.write_bytes(b"m4a")
+
+    async def fake_probe(path):
+        return 4.0
+
+    monkeypatch.setattr(Job, "run", fake_run)
+    monkeypatch.setattr(media, "finish_audio", fake_finish)
+    monkeypatch.setattr(media, "probe_duration", fake_probe)
+
+    long_style = "warm acoustic groove " + ("x" * 250)
+    params = {
+        "source": {"upload": upload_id},
+        "sourceName": "demo-vocal.wav",
+        "styles": ["Afrobeat", "钢琴", "女声"],
+        "style": long_style,
+        "seed": 0,
+    }
+    if parts_param is not None:
+        params["parts"] = parts_param
+
+    job = Job(module="music", task="accompany", params=params)
+    res = asyncio.run(music.accompany(job))
+
+    cmd = captured["cmd"]
+    assert captured["cwd"] == config.AUDIOCPP_ROOT
+    assert cmd[cmd.index("--family") + 1] == "magenta_realtime_3"
+    assert cmd[cmd.index("--task") + 1] == "gen"
+    assert cmd[cmd.index("--model") + 1] == str(model_path)
+    assert Path(cmd[cmd.index("--audio") + 1]).name == "in48.wav"
+    assert Path(cmd[cmd.index("--out") + 1]).name == "acc.wav"
+    assert cmd[cmd.index("--backend") + 1] == config.AUDIOCPP_BACKEND
+
+    req_opts = _request_options(cmd)
+    assert f"target_role={expected_role}" in req_opts
+    assert "seed=0" in req_opts
+
+    text_arg = cmd[cmd.index("--text") + 1]
+    assert "Afro-fusion syncopated groove" in text_arg
+    assert "piano" in text_arg
+    assert "female lead vocal" not in text_arg
+    assert "x" * 201 not in text_arg
+
+    assert res == {
+        "audio": "audio.m4a",
+        "wav": "audio.wav",
+        "accompaniment": "accompaniment.wav",
+        "duration": 4.0,
+        "engine": "magenta",
+        "parts": expected_parts,
+    }
+    assert job.title == "demo-vocal · 配伴奏"
+    assert not (job.dir / "in48.wav").exists()
+    assert not (job.dir / "acc.wav").exists()
+
+
+@pytest.mark.parametrize("acc_seconds", [5.2, 3.4])
+def test_accompany_real_ffmpeg_mix_length_and_non_silent(monkeypatch, tmp_path, acc_seconds):
+    _setup_dirs(monkeypatch, tmp_path)
+    _install_fake_model("music/magenta-rt3/magenta-rt3-base-q8_0.gguf")
+
+    # Source is 22050 Hz mono 4.5 s to verify 48 kHz stereo conversion and exact length matching.
+    upload_id = "fedcba0123456789"
+    _write_tone_wav(config.UPLOADS_DIR / f"{upload_id}.wav", seconds=4.5, freq=220.0, rate=22050, channels=1, amp=0.35)
+
+    orig_run = Job.run
+    seen_in48_meta = {}
+
+    async def fake_or_real_run(self, cmd, *, cwd=None, log_name="engine.log", on_line=None, env=None):
+        cmd_str = [str(c) for c in cmd]
+        if cmd_str[0] == str(config.AUDIOCPP_CLI):
+            in_audio = Path(cmd_str[cmd_str.index("--audio") + 1])
+            with wave.open(str(in_audio)) as w:
+                seen_in48_meta["rate"] = w.getframerate()
+                seen_in48_meta["channels"] = w.getnchannels()
+                seen_in48_meta["frames"] = w.getnframes()
+            out_wav = Path(cmd_str[cmd_str.index("--out") + 1])
+            _write_tone_wav(out_wav, seconds=acc_seconds, freq=660.0, rate=48000, channels=2, amp=0.35)
+            return ""
+        return await orig_run(self, cmd, cwd=cwd, log_name=log_name, on_line=on_line, env=env)
+
+    monkeypatch.setattr(Job, "run", fake_or_real_run)
+
+    job = Job(
+        module="music",
+        task="accompany",
+        params={
+            "source": {"upload": upload_id},
+            "sourceName": "my-guitar.wav",
+            "styles": ["爵士", "吉他"],
+            "style": "laid-back brushed groove",
+            "parts": ["drums", "bass"],
+            "seed": 42,
+        },
+    )
+    res = asyncio.run(music.accompany(job))
+
+    assert seen_in48_meta["rate"] == 48000
+    assert seen_in48_meta["channels"] == 2
+    expected_frames = seen_in48_meta["frames"]
+    assert expected_frames == pytest.approx(4.5 * 48000, abs=100)
+
+    acc_path = job.dir / "accompaniment.wav"
+    mix_path = job.dir / "audio.wav"
+    m4a_path = job.dir / "audio.m4a"
+    assert acc_path.is_file()
+    assert mix_path.is_file()
+    assert m4a_path.is_file() and m4a_path.stat().st_size > 0
+
+    acc_rate, acc_ch, acc_samples = _read_pcm16_samples(acc_path)
+    mix_rate, mix_ch, mix_samples = _read_pcm16_samples(mix_path)
+    assert acc_rate == 48000 and acc_ch == 2
+    assert mix_rate == 48000 and mix_ch == 2
+    assert len(acc_samples) == expected_frames * 2
+    assert len(mix_samples) == expected_frames * 2
+
+    # Both accompaniment and final mix must be non-silent, and mix must combine original + accompaniment.
+    acc_rms = math.sqrt(sum(s * s for s in acc_samples[: 48000 * 2]) / (48000 * 2))
+    mix_rms = math.sqrt(sum(s * s for s in mix_samples[: 48000 * 2]) / (48000 * 2))
+    diff_rms = math.sqrt(
+        sum((a - b) * (a - b) for a, b in zip(mix_samples[: 48000 * 2], acc_samples[: 48000 * 2])) / (48000 * 2)
+    )
+    assert acc_rms > 1000
+    assert mix_rms > 1500
+    assert diff_rms > 1000
+
+    assert res["audio"] == "audio.m4a"
+    assert res["wav"] == "audio.wav"
+    assert res["accompaniment"] == "accompaniment.wav"
+    assert res["engine"] == "magenta"
+    assert res["parts"] == ["bass", "drums"]
+    assert res["duration"] == pytest.approx(4.5, abs=0.2)
+    assert job.title == "my-guitar · 配伴奏"
+    assert not (job.dir / "in48.wav").exists()
+    assert not (job.dir / "acc.wav").exists()
+
+
+def test_accompany_validation_boundaries(monkeypatch, tmp_path):
+    _setup_dirs(monkeypatch, tmp_path)
+
+    ok_id = "1111222233334444"
+    _write_tone_wav(config.UPLOADS_DIR / f"{ok_id}.wav", seconds=4.0, freq=440.0)
+    src = {"upload": ok_id}
+
+    # Missing model.
+    with pytest.raises(JobFailed):
+        asyncio.run(music.accompany(Job("music", "accompany", {"source": src})))
+
+    _install_fake_model("music/magenta-rt3/magenta-rt3-base-q8_0.gguf")
+
+    # Empty or invalid parts.
+    with pytest.raises(JobFailed):
+        asyncio.run(music.accompany(Job("music", "accompany", {"source": src, "parts": []})))
+    with pytest.raises(JobFailed):
+        asyncio.run(music.accompany(Job("music", "accompany", {"source": src, "parts": ["vocals"]})))
+
+    # Corrupt audio file.
+    bad_id = "aaaa1111bbbb2222"
+    (config.UPLOADS_DIR / f"{bad_id}.wav").write_bytes(b"not audio")
+    bad_job = Job("music", "accompany", {"source": {"upload": bad_id}})
+    with pytest.raises(JobFailed):
+        asyncio.run(music.accompany(bad_job))
+    assert not (bad_job.dir / "in48.wav").exists()
+
+    # Shorter than 3 seconds.
+    short_id = "cccc3333dddd4444"
+    _write_tone_wav(config.UPLOADS_DIR / f"{short_id}.wav", seconds=2.5, freq=440.0)
+    short_job = Job("music", "accompany", {"source": {"upload": short_id}})
+    with pytest.raises(JobFailed):
+        asyncio.run(music.accompany(short_job))
+    assert not (short_job.dir / "in48.wav").exists()
+
+    # Longer than 5 minutes (300 s).
+    long_id = "eeee5555ffff6666"
+    _write_silent_wav(config.UPLOADS_DIR / f"{long_id}.wav", seconds=301.0)
+    long_job = Job("music", "accompany", {"source": {"upload": long_id}})
+    with pytest.raises(JobFailed):
+        asyncio.run(music.accompany(long_job))
+    assert not (long_job.dir / "in48.wav").exists()

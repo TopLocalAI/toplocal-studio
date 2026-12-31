@@ -49,6 +49,29 @@ export default {
   "切换法语音色": "Use French voice",
   "音色": "Voice",
   "用我的声音": "Use my voice",
+  "用一句话设计音色": "Design a voice",
+  "音色描述": "Voice description",
+  "例如：沉稳的中年男声，语速平缓，适合纪录片旁白":
+    "e.g. Calm middle-aged male voice, steady pacing, ideal for documentary narration",
+  "纪录片旁白": "Documentary narrator",
+  "沉稳的中年男声，语速平缓有磁性，适合纪录片旁白":
+    "Calm, resonant middle-aged male voice with steady pacing for documentary narration",
+  "年轻女主持": "Young female host",
+  "活泼明快的年轻女声，吐字清晰有活力，像节目主持人":
+    "Bright, lively young female voice with clear articulation like a show host",
+  "温柔讲故事": "Gentle storyteller",
+  "温柔缓慢的女声，轻声细语，适合讲睡前故事":
+    "Warm, gentle female voice speaking slowly and softly for bedtime stories",
+  "新闻播音": "News anchor",
+  "标准沉稳的青年男声，清晰干练，像新闻与产品解说":
+    "Clear, composed young male voice suited for news broadcasts and product explainers",
+  "用中文、英文或法文描述都可以，满意后可存为我的音色复用":
+    "Describe the voice in Chinese, English, or French; save any result you like as your voice for reuse",
+  "自动模式会按文字内容判断语言":
+    "Auto mode detects the reading language from your text",
+  "存为我的音色": "Save as my voice",
+  "已设为克隆音色，可直接用这个声音继续配音":
+    "Set as your cloned voice reference. You can keep generating with this voice.",
   "一段 5–20 秒的清晰录音": "A clear 5–20 second recording",
   "上传你的录音": "Upload your recording",
   "只用于本次配音，全程在本机处理": "Used only for this voiceover, processed entirely on this device",

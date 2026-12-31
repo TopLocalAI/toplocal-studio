@@ -19,7 +19,10 @@ import { useJob } from "../hooks/useJob";
 import { t } from "../i18n";
 import "../styles/video.css";
 
+const LTX_MODEL = "video.ltx25";
+const WAN_MODEL = "video.wan5b";
 const SECONDS = [3, 5, 8];
+const WAN_SECONDS = [3, 5];
 
 const BASE_ASPECTS = [
   { id: "9:16", label: "9:16", hint: "TikTok、Reels、Shorts" },
@@ -44,7 +47,11 @@ const CAMERAS = [
 ];
 const VALID_CAMERA_IDS = new Set(CAMERAS.map((c) => c.id));
 
-function estimate(seconds, resolution, withImage) {
+function estimate(seconds, resolution, withImage, isWan = false) {
+  if (isWan) {
+    const s = Math.round((60 * (seconds / 5) * (withImage ? 1.2 : 1)) / 5) * 5;
+    return s < 60 ? t("约 {s} 秒", { s }) : t("约 {m} 分钟", { m: Math.round(s / 60) });
+  }
   const base = 90 * (seconds / 5) * (resolution === "720p" ? 2.8 : 1);
   const s = Math.round(base * (withImage ? 1.5 : 1));
   return s < 90 ? t("约 {s} 秒", { s }) : t("约 {m} 分钟", { m: Math.round(s / 60) });
@@ -144,9 +151,23 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
   const [error, setError] = useState("");
   const toast = useToast();
 
+  const feature = features.find((f) => f.id === "video.create");
+  const supported = feature?.supported;
+  const { models, tasks } = useModels(onModelsChanged);
+  const videoOptions = tasks["video.generate"] || [];
+  const [model, setModel] = useTaskModel("video.generate", tasks["video.generate"]);
+  const isWan = model?.model === WAN_MODEL;
+  const hasWanOption = videoOptions.some((o) => o.model === WAN_MODEL && o.supported);
+  const availableSeconds = isWan ? WAN_SECONDS : SECONDS;
+  const effectiveSeconds = availableSeconds.includes(seconds) ? seconds : 5;
+  const effectiveResolution = isWan ? "480p" : resolution;
+  const activeEnd = isWan ? null : endSource;
+  const ready = Boolean(model?.installed);
+  const writerReady = Boolean(models.find((m) => m.id === "llm.writer")?.installed);
+
   const aspect = aspectByMode[mode];
   const setAspect = (v) => setAspectByMode((prev) => ({ ...prev, [mode]: v }));
-  const defaultImageCamera = endSource ? "auto" : "fixed";
+  const defaultImageCamera = activeEnd ? "auto" : "fixed";
   const camera = mode === "image" ? (cameraByMode.image ?? defaultImageCamera) : cameraByMode.text;
   const setCamera = (v) => setCameraByMode((prev) => ({ ...prev, [mode]: v }));
 
@@ -161,19 +182,18 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
   }, [initialSource, onSourceUsed]);
 
   useEffect(() => {
+    if (!isWan) return;
+    if (!WAN_SECONDS.includes(seconds)) setSeconds(5);
+    if (resolution !== "480p") setResolution("480p");
+  }, [isWan, seconds, resolution]);
+
+  useEffect(() => {
     setMeasuredSize(null);
   }, [source?.preview]);
 
   useEffect(() => {
     setMeasuredEndSize(null);
   }, [endSource?.preview]);
-
-  const feature = features.find((f) => f.id === "video.create");
-  const supported = feature?.supported;
-  const { models, tasks } = useModels(onModelsChanged);
-  const [model, setModel] = useTaskModel("video.generate", tasks["video.generate"]);
-  const ready = Boolean(model?.installed);
-  const writerReady = Boolean(models.find((m) => m.id === "llm.writer")?.installed);
 
   const loadRecent = useCallback(async () => {
     try {
@@ -201,12 +221,12 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
     const isImage = mode === "image";
     const targetAspect = isImage ? aspect : aspect === "source" ? "16:9" : aspect;
     const targetSource = isImage ? source : null;
-    const targetEnd = isImage && targetSource ? endSource : null;
+    const targetEnd = isImage && targetSource && !isWan ? endSource : null;
     try {
       await job.submit("video", "generate", {
         text,
-        seconds,
-        resolution,
+        seconds: effectiveSeconds,
+        resolution: effectiveResolution,
         enhance,
         aspect: targetAspect,
         fit: isImage ? fit : "contain",
@@ -230,16 +250,25 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
 
   const applyPreset = (v) => {
     if (!v || typeof v !== "object") return;
+    const requestedModel = v.model && videoOptions.some((o) => o.model === v.model && o.supported)
+      ? v.model
+      : null;
+    if (requestedModel) setModel(requestedModel);
+    const nextIsWan = (requestedModel || model?.model) === WAN_MODEL;
     if (VALID_ASPECT_IDS.has(v.aspect)) {
       const nextAspect = mode === "text" && v.aspect === "source" ? "16:9" : v.aspect;
       setAspect(nextAspect);
     }
     if (v.fit === "contain" || v.fit === "cover") setFit(v.fit);
     if (VALID_CAMERA_IDS.has(v.camera)) setCamera(v.camera);
-    if (SECONDS.includes(Number(v.seconds))) setSeconds(Number(v.seconds));
-    if (v.resolution === "480p" || v.resolution === "720p") setResolution(v.resolution);
+    const rawSec = Number(v.seconds);
+    if (SECONDS.includes(rawSec)) {
+      setSeconds(nextIsWan && !WAN_SECONDS.includes(rawSec) ? 5 : rawSec);
+    }
+    if (v.resolution === "480p" || v.resolution === "720p") {
+      setResolution(nextIsWan ? "480p" : v.resolution);
+    }
     if (typeof v.enhance === "boolean") setEnhance(v.enhance);
-    if (v.model) setModel(v.model);
   };
 
   if (feature && !supported) {
@@ -258,16 +287,17 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
   }
 
   const sourceSize = source?.width && source?.height ? { width: source.width, height: source.height } : measuredSize;
-  const endSize = endSource?.width && endSource?.height ? { width: endSource.width, height: endSource.height } : measuredEndSize;
+  const endSize = activeEnd?.width && activeEnd?.height ? { width: activeEnd.width, height: activeEnd.height } : measuredEndSize;
   const sourceRatio = sourceSize?.width && sourceSize?.height ? sourceSize.width / sourceSize.height : null;
   const sourceHint = sourceSize
     ? t("原图比例（{w}×{h}）", { w: sourceSize.width, h: sourceSize.height })
     : t("保持原图比例");
   const showFit = mode === "image" && Boolean(source) && (
-    ratioDiffers(aspect, sourceSize) || (Boolean(endSource) && endRatioDiffers(aspect, sourceRatio, endSize))
+    ratioDiffers(aspect, sourceSize) || (Boolean(activeEnd) && endRatioDiffers(aspect, sourceRatio, endSize))
   );
-  const showQuickPreview = !(seconds === 3 && resolution === "480p");
-  const lowVram720 = resolution === "720p" && typeof system?.vramGb === "number" && system.vramGb < 30;
+  const showQuickPreview = !(effectiveSeconds === 3 && effectiveResolution === "480p");
+  const lowVram720 = !isWan && effectiveResolution === "720p" && typeof system?.vramGb === "number" && system.vramGb < 30;
+  const lowVramWan = model?.model === LTX_MODEL && hasWanOption && typeof system?.vramGb === "number" && system.vramGb < 20;
   const canRun = serviceReady && ready && !job.running && text.trim() && (mode === "text" || source);
 
   return (
@@ -290,8 +320,8 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
             aspect,
             fit,
             camera,
-            seconds,
-            resolution,
+            seconds: effectiveSeconds,
+            resolution: effectiveResolution,
             enhance,
             model: model?.model || "",
           }}
@@ -302,46 +332,48 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
           <div className="field-group">
             <span className="field-label">{t("第一帧画面")}</span>
             <SourcePicker compact value={source} onChange={setSource} label={t("上传一张图片")} />
-            <div className="video-end-box">
-              <div className="video-end-head">
-                <button
-                  type="button"
-                  className="video-end-toggle"
-                  aria-expanded={endOpen}
-                  onClick={() => setEndOpen((v) => !v)}
-                >
-                  {endOpen ? <CaretDown size={14} /> : <CaretRight size={14} />}
-                  <span>{t("加一张结尾画面（可选）")}</span>
-                  {endSource ? <em className="video-end-badge">{t("已添加")}</em> : null}
-                </button>
-                {endSource && !endOpen ? (
+            {!isWan ? (
+              <div className="video-end-box">
+                <div className="video-end-head">
                   <button
                     type="button"
-                    className="video-end-clear"
-                    onClick={() => setEndSource(null)}
-                    title={t("移除结尾画面")}
-                    aria-label={t("移除结尾画面")}
+                    className="video-end-toggle"
+                    aria-expanded={endOpen}
+                    onClick={() => setEndOpen((v) => !v)}
                   >
-                    <X size={14} />
+                    {endOpen ? <CaretDown size={14} /> : <CaretRight size={14} />}
+                    <span>{t("加一张结尾画面（可选）")}</span>
+                    {endSource ? <em className="video-end-badge">{t("已添加")}</em> : null}
                   </button>
-                ) : null}
-              </div>
-              {endOpen ? (
-                <div className="video-end-body">
-                  {source && !endSource ? (
+                  {endSource && !endOpen ? (
                     <button
                       type="button"
-                      className="video-loop-btn"
-                      onClick={() => setEndSource({ ...source })}
+                      className="video-end-clear"
+                      onClick={() => setEndSource(null)}
+                      title={t("移除结尾画面")}
+                      aria-label={t("移除结尾画面")}
                     >
-                      <ArrowsClockwise size={14} />
-                      <span>{t("用同一张图，做成循环")}</span>
+                      <X size={14} />
                     </button>
                   ) : null}
-                  <SourcePicker compact value={endSource} onChange={setEndSource} label={t("上传结尾图片")} />
                 </div>
-              ) : null}
-            </div>
+                {endOpen ? (
+                  <div className="video-end-body">
+                    {source && !endSource ? (
+                      <button
+                        type="button"
+                        className="video-loop-btn"
+                        onClick={() => setEndSource({ ...source })}
+                      >
+                        <ArrowsClockwise size={14} />
+                        <span>{t("用同一张图，做成循环")}</span>
+                      </button>
+                    ) : null}
+                    <SourcePicker compact value={endSource} onChange={setEndSource} label={t("上传结尾图片")} />
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -358,7 +390,7 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
           {mode === "image" && source ? (
             <FramePreview
               src={source.preview}
-              endSrc={endSource?.preview}
+              endSrc={activeEnd?.preview}
               aspect={aspect}
               fit={fit}
               sourceSize={sourceSize}
@@ -388,7 +420,7 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
           onChange={setText}
           maxLength={500}
           placeholder={mode === "image" ? t("例如：云雾缓缓流动，树叶随风轻摆") : t("例如：一只橘猫在窗台上伸懒腰，窗外下着小雨")}
-          hint={t("想让人物说话，把台词放在引号里，支持法语等语言")}
+          hint={isWan ? undefined : t("想让人物说话，把台词放在引号里，支持法语等语言")}
           polish={{ ready: writerReady, params: { target: "video", fromImage: mode === "image", camera } }}
           onError={setError}
         />
@@ -412,28 +444,30 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
           ) : null}
         </div>
 
-        <div className="field-row">
+        <div className={isWan ? "" : "field-row"}>
           <div className="field-group">
             <label htmlFor="video-seconds" className="field-label">{t("时长")}</label>
             <div className="select-wrap">
               <Timer size={17} />
-              <select id="video-seconds" value={seconds} onChange={(e) => setSeconds(Number(e.target.value))}>
-                {SECONDS.map((s) => (
+              <select id="video-seconds" value={effectiveSeconds} onChange={(e) => setSeconds(Number(e.target.value))}>
+                {availableSeconds.map((s) => (
                   <option key={s} value={s}>{t("{s} 秒", { s })}</option>
                 ))}
               </select>
             </div>
           </div>
-          <div className="field-group">
-            <label htmlFor="video-resolution" className="field-label">{t("清晰度")}</label>
-            <div className="select-wrap">
-              <MonitorPlay size={17} />
-              <select id="video-resolution" value={resolution} onChange={(e) => setResolution(e.target.value)}>
-                <option value="480p">{t("标清 480p")}</option>
-                <option value="720p">{t("高清 720p（慢约 3 倍）")}</option>
-              </select>
+          {!isWan ? (
+            <div className="field-group">
+              <label htmlFor="video-resolution" className="field-label">{t("清晰度")}</label>
+              <div className="select-wrap">
+                <MonitorPlay size={17} />
+                <select id="video-resolution" value={effectiveResolution} onChange={(e) => setResolution(e.target.value)}>
+                  <option value="480p">{t("标清 480p")}</option>
+                  <option value="720p">{t("高清 720p（慢约 3 倍）")}</option>
+                </select>
+              </div>
             </div>
-          </div>
+          ) : null}
         </div>
 
         {lowVram720 ? (
@@ -445,6 +479,19 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
         <div className="field-group">
           <span className="field-label">{t("模型")}</span>
           <ModelPicker options={tasks["video.generate"]} value={model} onChange={setModel} models={models} />
+          {isWan ? (
+            <p className="video-info-hint" role="status">
+              {t("成片无声，可在语音和音乐页配音配乐")}
+            </p>
+          ) : null}
+          {lowVramWan ? (
+            <div className="video-warn-hint video-wan-suggest" role="status">
+              <span>{t("这台电脑显存 {vram} GB，Wan2.2 5B 更合适", { vram: system.vramGb })}</span>
+              <button type="button" className="video-wan-switch" onClick={() => setModel(WAN_MODEL)}>
+                {t("切换到 Wan2.2 5B")}
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {serviceReady ? <ModelGate modelIds={[model?.model]} onInstalled={onModelsChanged} /> : null}
@@ -470,7 +517,9 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
               ? t("正在连接本地引擎")
               : !ready
                 ? t("先下载所选模型")
-                : t("预计{estimate}，带声音，全部在本机完成", { estimate: estimate(seconds, resolution, mode === "image") })}
+                : isWan
+                  ? t("预计{estimate}，全部在本机完成", { estimate: estimate(effectiveSeconds, effectiveResolution, mode === "image", true) })
+                  : t("预计{estimate}，带声音，全部在本机完成", { estimate: estimate(effectiveSeconds, effectiveResolution, mode === "image", false) })}
           </p>
           <ErrorMessage text={error} />
         </div>

@@ -5,6 +5,7 @@ import {
   FileText,
   FilmStrip,
   MusicNotes,
+  MusicNotesPlus,
   SlidersHorizontal,
   Trash,
   Waveform,
@@ -63,6 +64,11 @@ export function LibraryPage({ onOpenModule }) {
     onOpenModule?.("music");
   };
 
+  const openAccompanyInMusic = (item) => {
+    window.dispatchEvent(new CustomEvent("toplocal:open-accompany", { detail: item }));
+    onOpenModule?.("music");
+  };
+
   const lang = getLanguage();
   const locale = lang === "fr" ? "fr-FR" : lang === "en" ? "en-US" : "zh-CN";
 
@@ -90,6 +96,7 @@ export function LibraryPage({ onOpenModule }) {
       <div className="library-grid">
         {items.map((item) => {
           const isStems = item.module === "music" && item.task === "stems" && Boolean(item.result?.stems);
+          const isAccompany = item.module === "music" && item.task === "accompany";
           const isClean = item.module === "speech" && item.task === "clean";
           const isTranscript = item.module === "speech" && (item.task === "transcribe" || item.task === "retime");
           const isSong = item.module === "music" && (item.task === "generate" || item.task === "repaint");
@@ -109,6 +116,8 @@ export function LibraryPage({ onOpenModule }) {
                   <img src={fileUrl(item.id, file)} alt={item.title} />
                 ) : isStems ? (
                   <SlidersHorizontal size={34} />
+                ) : isAccompany ? (
+                  <MusicNotesPlus size={34} />
                 ) : isSong ? (
                   <MusicNotes size={34} />
                 ) : isTranscript ? (
@@ -120,6 +129,7 @@ export function LibraryPage({ onOpenModule }) {
                 )}
                 {isVideo && !isClean ? <FilmStrip size={18} className="library-badge" /> : null}
                 {isStems ? <span className="library-stems-badge">{t("分轨")}</span> : null}
+                {isAccompany ? <span className="library-stems-badge">{t("配伴奏")}</span> : null}
                 {isClean ? <span className="library-stems-badge">{t("去配乐")}</span> : null}
               </div>
               <div className="library-meta">
@@ -222,7 +232,57 @@ export function LibraryPage({ onOpenModule }) {
                   </div>
                 </>
               ) : null}
-              {!isStems && !isClean && item.result?.audio && !isVideo ? (
+              {isAccompany ? (
+                <>
+                  {item.result?.audio ? (
+                    <div className="library-stems-audio">
+                      <small>{t("合成版")}</small>
+                      <audio controls preload="none" src={fileUrl(item.id, item.result.audio)} />
+                    </div>
+                  ) : null}
+                  {item.result?.accompaniment ? (
+                    <div className="library-stems-audio">
+                      <small>{t("伴奏")}</small>
+                      <audio controls preload="none" src={fileUrl(item.id, item.result.accompaniment)} />
+                    </div>
+                  ) : null}
+                  <div className="library-stems-downloads">
+                    {item.result?.audio ? (
+                      <button
+                        type="button"
+                        className="library-stem-chip"
+                        title={`${t("下载")} ${t("合成版")}`}
+                        onClick={() =>
+                          saveResult(item.id, item.result.audio, `${item.title || t("未命名")} - ${t("合成版")}`).then(
+                            toast.show,
+                            (e) => setError(e.message),
+                          )
+                        }
+                      >
+                        <DownloadSimple size={12} />
+                        <span>{t("合成版")}</span>
+                      </button>
+                    ) : null}
+                    {item.result?.accompaniment ? (
+                      <button
+                        type="button"
+                        className="library-stem-chip"
+                        title={`${t("下载")} ${t("伴奏")}`}
+                        onClick={() =>
+                          saveResult(item.id, item.result.accompaniment, `${item.title || t("未命名")} - ${t("伴奏")}`).then(
+                            toast.show,
+                            (e) => setError(e.message),
+                          )
+                        }
+                      >
+                        <DownloadSimple size={12} />
+                        <span>{t("伴奏")}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
+              {!isStems && !isClean && !isAccompany && item.result?.audio && !isVideo ? (
                 <audio controls preload="none" src={fileUrl(item.id, file)} />
               ) : null}
               <div className="library-actions">
@@ -236,7 +296,17 @@ export function LibraryPage({ onOpenModule }) {
                     <ArrowSquareOut size={17} />
                   </button>
                 ) : null}
-                {!isStems && !isClean && file ? (
+                {isAccompany && onOpenModule ? (
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title={t("在音乐页打开")}
+                    onClick={() => openAccompanyInMusic(item)}
+                  >
+                    <ArrowSquareOut size={17} />
+                  </button>
+                ) : null}
+                {!isStems && !isClean && !isAccompany && file ? (
                   <button
                     type="button"
                     className="icon-button"

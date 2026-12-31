@@ -1,6 +1,7 @@
-"""Video module: LTX-2.5 distilled, text-to-video or image-to-video, with sound. Runs as int4
-through ltx-2-mlx on Apple Silicon and as GGUF through stable-diffusion.cpp elsewhere (not yet
-measured on Windows hardware). Needs the 24–32 GB memory class; below that it is not offered.
+"""Video module: LTX-2.5 distilled (with sound) and Wan2.2 5B Turbo (silent, sdcpp-only).
+LTX runs as int4 through ltx-2-mlx on Apple Silicon and as GGUF through stable-diffusion.cpp
+elsewhere; Wan2.2 5B runs through stable-diffusion.cpp on cards with ~10 GB VRAM.
+Needs the 24–32 GB memory class; below that it is not offered.
 """
 import asyncio
 import json
@@ -46,7 +47,10 @@ END_FRAME_PROMPT = (
     "Smoothly and naturally transition from the first frame to the final frame "
     "in one continuous shot with no cuts."
 )
+LTX = "video.ltx25"
+WAN = "video.wan5b"
 SECONDS = {3: 73, 5: 121, 8: 193}  # LTX frame counts are 8k + 1
+WAN_SECONDS = {3: 73, 5: 121}  # Wan 24 fps frame counts are 4k + 1
 STAGES = [  # stdout marker -> (progress, label); labels are tr() keys
     ("[Loading text encoder", 5, "正在加载模型"),
     ("[Encoding prompt", 10, "正在理解描述"),
@@ -144,21 +148,24 @@ async def generate(job: Job) -> dict:
     mem = system.memory_gb()
     if system.tier(mem) == "16":
         raise JobFailed(tr("视频生成需要 24 GB 以上内存，这台电脑暂不支持"))
-    model = catalog.model_path("video.ltx25")
-    if not catalog.installed("video.ltx25"):
+    model_id = catalog.task_model("video.generate", p.get("model"), mem)
+    if not catalog.installed(model_id):
         raise JobFailed(tr("视频模型未安装，请在设置里下载"))
-    seconds = int(p.get("seconds", 5)) if int(p.get("seconds", 5)) in SECONDS else 5
-    resolution = p.get("resolution") if p.get("resolution") in PIXELS else "480p"
+    wan = model_id == WAN and config.DIFFUSION_ENGINE == "sdcpp"
+    raw_seconds = int(p.get("seconds") or 5)
+    valid_seconds = WAN_SECONDS if wan else SECONDS
+    seconds = raw_seconds if raw_seconds in valid_seconds else 5
+    resolution = "480p" if wan else (p.get("resolution") if p.get("resolution") in PIXELS else "480p")
     seed = int(p.get("seed") or random.randint(1, 2**31 - 1))
     has_source = bool(p.get("source"))
-    has_end = has_source and bool(p.get("end"))
+    has_end = has_source and bool(p.get("end")) and not wan
     aspect = p.get("aspect") if p.get("aspect") in (*ASPECT_RATIOS, "source") else ("source" if has_source else "16:9")
     fit = p.get("fit") if p.get("fit") in ("contain", "cover") else "contain"
     # Two keyframes may differ in composition, so default to auto camera unless the user chose one.
     default_camera = "fixed" if (has_source and not has_end) else "auto"
     camera = p.get("camera") if p.get("camera") in CAMERA_PROMPTS else default_camera
     job.title = text[:16]
-    job.params = {**p, "seed": seed}
+    job.params = {**p, "seed": seed, "model": model_id}
     job.dir.mkdir(parents=True, exist_ok=True)
 
     ratio, first, last = None, None, None
@@ -202,24 +209,58 @@ async def generate(job: Job) -> dict:
     job.save()
     out = job.dir / "video.mp4"
     if config.DIFFUSION_ENGINE == "sdcpp":
-        await _generate_sdcpp(job, prompt, seconds, engine_w, engine_h, out_w, out_h, seed, first, last)
+        if wan:
+            await _generate_wan(job, prompt, seconds, engine_w, engine_h, out_w, out_h, seed, first)
+        else:
+            await _generate_sdcpp(job, prompt, seconds, engine_w, engine_h, out_w, out_h, seed, first, last)
     else:
+        model = catalog.model_path(model_id)
         await _generate_mlx(job, model, prompt, seconds, engine_w, engine_h, out_w, out_h, seed, first, mem, last)
     if not out.exists():
         raise JobFailed(tr("生成完成，但没有找到视频"))
     return {"video": "video.mp4", "duration": await media.probe_duration(out), "width": out_w, "height": out_h,
-            "poster": "poster.png" if first else None, "prompt": prompt}
+            "poster": "poster.png" if first else None, "prompt": prompt, "model": model_id, "sound": not wan}
+
+
+async def _transcode_webm(job: Job, raw, width: int, height: int, out_w: int, out_h: int, *, sound: bool) -> None:
+    if not raw.exists():
+        raise JobFailed(tr("生成完成，但没有找到视频"))
+    job.update(92, tr("正在合成视频与声音" if sound else "正在导出视频"))
+    crop = ["-vf", f"crop={out_w}:{out_h}"] if (out_w, out_h) != (width, height) else []
+    audio = ["-c:a", "aac", "-b:a", "192k"] if sound else ["-an"]
+    await job.run([config.FFMPEG, "-y", "-v", "error", "-i", raw, *crop,
+                   "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+                   *audio, "-movflags", "+faststart", job.dir / "video.mp4"],
+                  log_name="ffmpeg.log")
+    raw.unlink(missing_ok=True)
+
+
+async def _generate_wan(job: Job, prompt, seconds, width, height, out_w, out_h, seed, first) -> None:
+    raw = job.dir / "video.webm"
+    lora = catalog.part(WAN, "lora")
+    args = [*sdcpp.base_args(), "-M", "vid_gen", "--diffusion-model", catalog.part(WAN, "diffusion"),
+            "--vae", catalog.part(WAN, "vae"), "--t5xxl", catalog.part(WAN, "t5"),
+            "--cfg-scale", "1", "--steps", 4, "--sampling-method", "euler", "--flow-shift", "5",
+            "--video-frames", WAN_SECONDS[seconds], "--fps", 24, "--offload-to-cpu", "--vae-tiling",
+            "--lora-model-dir", lora.parent, "-p", f"{prompt}<lora:{lora.stem}:1>",
+            "-W", width, "-H", height, "-s", seed, "-o", raw]
+    if first:
+        args += ["-i", first]
+    expected = 45 * (seconds / 5)
+    await sdcpp.run(job, args, steps=4, expected=expected, span=(18, 85), label="正在生成画面",
+                    decode_label="正在解码视频", log_name="wan.log")
+    await _transcode_webm(job, raw, width, height, out_w, out_h, sound=False)
 
 
 async def _generate_sdcpp(job: Job, prompt, seconds, width, height, out_w, out_h, seed, first, last=None) -> None:
     raw = job.dir / "video.webm"
-    args = [*sdcpp.base_args(), "-M", "vid_gen", "--diffusion-model", catalog.part("video.ltx25", "diffusion"),
-            "--llm", catalog.part("video.ltx25", "llm"), "--vae", catalog.part("video.ltx25", "vae"),
-            "--audio-vae", catalog.part("video.ltx25", "audioVae"), "--cfg-scale", "1.0", "--steps", 8,
+    args = [*sdcpp.base_args(), "-M", "vid_gen", "--diffusion-model", catalog.part(LTX, "diffusion"),
+            "--llm", catalog.part(LTX, "llm"), "--vae", catalog.part(LTX, "vae"),
+            "--audio-vae", catalog.part(LTX, "audioVae"), "--cfg-scale", "1.0", "--steps", 8,
             "--sampling-method", "euler", "--sigmas", DISTILLED_SIGMAS, "--video-frames", SECONDS[seconds],
-            # Weights wait in RAM so the VAE decode has the GPU to itself, and 12×12-latent tiles
-            # (384 px) keep that decode within a few GB: with the defaults a 720p clip needed ~20 GB.
-            "--fps", 24, "--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "12x12", "--temporal-tiling",
+            # Weights wait in RAM so the VAE decode has the GPU to itself, and 384×384-pixel tiles
+            # keep that decode within a few GB: with the defaults a 720p clip needed ~20 GB.
+            "--fps", 24, "--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "384x384", "--temporal-tiling",
             "-p", prompt, "-W", width, "-H", height, "-s", seed,
             "-o", raw]
     if first:
@@ -229,15 +270,7 @@ async def _generate_sdcpp(job: Job, prompt, seconds, width, height, out_w, out_h
     expected = 240 * (seconds / 5) * (width * height / PIXELS["480p"]) ** 1.2
     await sdcpp.run(job, args, steps=8, expected=expected, span=(18, 85), label="正在生成画面与声音",
                     decode_label="正在解码视频", log_name="ltx.log")
-    if not raw.exists():
-        raise JobFailed(tr("生成完成，但没有找到视频"))
-    job.update(92, tr("正在合成视频与声音"))
-    crop = ["-vf", f"crop={out_w}:{out_h}"] if (out_w, out_h) != (width, height) else []
-    await job.run([config.FFMPEG, "-y", "-v", "error", "-i", raw, *crop,
-                   "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
-                   "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", job.dir / "video.mp4"],
-                  log_name="ffmpeg.log")
-    raw.unlink(missing_ok=True)
+    await _transcode_webm(job, raw, width, height, out_w, out_h, sound=True)
 
 
 async def _generate_mlx(job: Job, model, prompt, seconds, width, height, out_w, out_h, seed, first, mem,

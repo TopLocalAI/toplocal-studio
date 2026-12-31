@@ -1,14 +1,14 @@
 {
   "comment": "Pinned upstream Windows x64 Vulkan builds bundled by build_windows.ps1. Update url and sha256 together.",
   "audiocpp": {
-    "version": "v0.8.2",
-    "url": "https://cdn.sci-draw.com/toplocal-studio/engines/audio-v0.8.2-bin-windows-x64-vulkan-avx2.zip",
-    "sha256": "646b5bd13604016cc0ae0466b84d2bd0a20db84d97b161d106d18688396b7a94",
-    "note": "Built by .github/workflows/audiocpp-windows.yml (AVX2, no AVX-512); upstream's Windows zip crashes on CPUs without AVX-512."
+    "version": "v0.9.9",
+    "url": "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/audio-v0.9.9-bin-windows-x64-vulkan-portable.zip",
+    "sha256": "99e8a05111441e504b9c3df7a4f8c4a3d79abc3fd2c4ea14e50d09e11718295f",
+    "note": "The portable build picks CPU code at run time, so it also runs on CPUs without AVX-512."
   },
   "silero_vad": {
-    "url": "https://raw.githubusercontent.com/0xShug0/audio.cpp/v0.8.2/assets/framework/models/silero_vad/silero_vad_16k.safetensors",
-    "sha256": "c59271c284ae9c8335d795d60e0bfdb71aaaceec578d9bd9ffc1b8153c319ea1"
+    "url": "https://raw.githubusercontent.com/0xShug0/audio.cpp/v0.9.9/assets/framework/models/silero_vad/silero_vad_16k.safetensors",
+    "sha256": "d7fb67a5b4de0414a0178270ee81439b9e3067c883c304aa758c247d50ffd79d"
   },
   "llama": {
     "version": "b11155",
@@ -16,8 +16,8 @@
     "sha256": "901df55b19b574ee44c17a3434d9669a7be50447a4a0cd7f2ea071def0214dd1"
   },
   "sdcpp": {
-    "version": "master-908-88411ef",
-    "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-908-88411ef/sd-master-88411ef-bin-win-vulkan-x64.zip",
-    "sha256": "e9d089361a00bd30b1e23cc39d2a98745536688acbf5e9e68ce2498a548d07e1"
+    "version": "master-1352-400a530",
+    "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1352-400a530/sd-master-400a530-bin-win-vulkan-x64.zip",
+    "sha256": "8deed846e8ca3d3aff009f64bbde37b23719b9484e8fd091382640bfecce694a"
   }
 }
