@@ -1,0 +1,105 @@
+/* Compact single-row preset switcher for the top of composer panels */
+.preset-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  margin-bottom: 12px;
+}
+
+.preset-select,
+.preset-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.preset-select {
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.preset-input {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.preset-select:hover,
+.preset-input:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.preset-select:focus,
+.preset-input:focus {
+  outline: none;
+  border-color: var(--text);
+  color: var(--text);
+}
+
+.preset-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-soft);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.preset-btn.is-text {
+  padding: 0 8px;
+}
+
+.preset-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.preset-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.preset-btn.is-confirm:not(:disabled) {
+  color: var(--on-accent);
+  background: var(--text);
+  border-color: var(--text);
+}
+
+.preset-btn.is-danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+
+.preset-btn.is-danger:hover {
+  background: var(--danger);
+  color: var(--on-accent);
+}
+
+.preset-confirm-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+  font-size: 12px;
+}

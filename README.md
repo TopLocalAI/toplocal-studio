@@ -21,15 +21,15 @@ Offline, private, no account, no credits.
 
 ![One sentence to make it, one to edit it](https://cdn.sci-draw.com/toplocal-studio/patreon/image-edit.jpg)
 
-**🎬 [Video](https://localaivideo.com/)** — Turn a sentence or a photo into a short clip, with sound.
+**🎬 [Video](https://localaivideo.com/)** — Turn a sentence or a photo into a short clip, with sound. Vertical, landscape, square or 4:5, with a choice of camera movement.
 
 ![A still image brought to life](https://cdn.sci-draw.com/toplocal-studio/patreon/video.jpg)
 
-**🎵 [Music](https://localaimusic.com/)** — A whole song with lyrics and vocals from one sentence, or from your own lyrics.
+**🎵 [Music](https://localaimusic.com/)** — A whole song with lyrics and vocals from one sentence, or from your own lyrics. Split any song into vocals, drums, bass and other instruments.
 
 ![A song from one sentence](https://cdn.sci-draw.com/toplocal-studio/patreon/music.jpg)
 
-**🎙 [Voice & audio](https://localaiaudio.com/)** — Natural voiceovers in English and Chinese, voice cloning from a few seconds of audio, and transcription with subtitles.
+**🎙 [Voice & audio](https://localaiaudio.com/)** — Natural voiceovers in English, French and Chinese, voice cloning from a few seconds of audio, and transcription with subtitles.
 
 ## Why people use it
 
@@ -37,7 +37,7 @@ Offline, private, no account, no credits.
 - **Offline** — download a model once, then create without internet.
 - **No subscription, no credits** — make as much as your computer can.
 - **Runs on normal computers** — Apple Silicon Macs with 16 GB, or Windows PCs with a graphics card.
-- **Open models** — Z-Image, FLUX.2 klein, LTX-2.5, ACE-Step, YuE, Kokoro, Qwen3-TTS, Qwen3-ASR, one click to download.
+- **Open models** — Z-Image, Qwen-Image-Edit, FLUX.2 klein, LTX-2.5, ACE-Step, YuE, HTDemucs, Kokoro, Qwen3-TTS, Qwen3-ASR, one click to download.
 
 ## Get it
 

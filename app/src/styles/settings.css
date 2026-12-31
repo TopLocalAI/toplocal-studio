@@ -1,0 +1,267 @@
+/* Settings additions, ModelPicker commercial badges, and long-text (French) layout guards */
+
+/* Language selector: 3+ options stay on one row */
+.segmented-inline.segmented-languages {
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+}
+
+.segmented-inline button {
+  white-space: nowrap;
+}
+
+/* Settings: model storage location */
+.models-dir-box {
+  display: grid;
+  gap: 8px;
+  max-width: 760px;
+}
+
+.models-dir-label {
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+.models-dir-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--warn);
+  border-radius: 9px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.models-dir-alert svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.models-dir-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.models-dir-path {
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+  user-select: text;
+}
+
+.models-dir-space {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.models-dir-space.is-warn {
+  color: var(--warn);
+}
+
+.models-dir-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 640px;
+}
+
+.models-dir-row input {
+  flex: 1 1 260px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.models-dir-row input:focus {
+  border-color: var(--text);
+  outline: none;
+}
+
+.models-dir-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.models-dir-help {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.models-dir-saved {
+  color: var(--success);
+  font-style: normal;
+}
+
+/* ModelPicker: commercial usage badge */
+.model-picker-main strong,
+.model-option-text strong {
+  flex-wrap: wrap;
+}
+
+.model-commercial {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 550;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.model-commercial.is-yes {
+  color: var(--text-soft);
+  background: var(--panel-muted);
+}
+
+.model-commercial.is-limited {
+  color: var(--text-soft);
+  background: var(--panel-muted);
+  border: 1px solid var(--border);
+}
+
+.model-commercial.is-no {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+/* Compact ModelPicker: keep 40px height while showing commercial label cleanly on a second line */
+.model-picker.is-compact .model-picker-button {
+  min-height: 40px;
+  height: auto;
+  padding: 4px 10px;
+}
+
+.model-picker.is-compact .model-picker-main {
+  gap: 1px;
+}
+
+.model-picker.is-compact .model-picker-main strong {
+  flex-wrap: nowrap;
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.25;
+}
+
+.model-commercial-compact {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--muted);
+}
+
+.model-commercial-compact.is-no {
+  color: var(--warn);
+}
+
+/* Long-text (French) overflow guards across shared dialogs and navigation */
+.export-dialog {
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+}
+
+.export-meta {
+  flex-wrap: wrap;
+}
+
+.first-run-item span {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.first-run-item em {
+  flex: none;
+  white-space: nowrap;
+}
+
+.first-run-actions {
+  flex-wrap: wrap;
+}
+
+.rail-item {
+  width: 68px;
+  padding-inline: 2px;
+}
+
+.rail-item span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.rail-status {
+  max-width: 72px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
+  font-size: 10px;
+}
+
+.toast {
+  max-width: min(520px, calc(100vw - 32px));
+}
+
+.model-gate-head div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-gate-row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.prompt-bar {
+  flex-wrap: wrap;
+}
+
+.form-error p {
+  overflow-wrap: anywhere;
+}
+
+.generation-overlay {
+  text-align: center;
+}
+
+.module-status span {
+  align-items: flex-start;
+  overflow-wrap: break-word;
+}
+
+.module-status span svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.model-status {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+.about-card {
+  flex-wrap: wrap;
+}

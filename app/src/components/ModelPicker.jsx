@@ -3,6 +3,26 @@ import { CaretDown, Check, CloudArrowDown, Lock } from "@phosphor-icons/react";
 import { t } from "../i18n";
 import { TIER_NEED } from "../data";
 import { formatBytes } from "../hooks/useModels";
+import "../styles/settings.css";
+
+const COMMERCIAL_LABEL = {
+  yes: "可商用",
+  no: "仅限非商用",
+  limited: "有条件商用",
+};
+
+function CommercialBadge({ commercial, compact = false }) {
+  const key = COMMERCIAL_LABEL[commercial];
+  if (!key) return null;
+  if (compact) {
+    return (
+      <span className={`model-commercial-compact is-${commercial}`}>
+        {t(key)}
+      </span>
+    );
+  }
+  return <em className={`model-commercial is-${commercial}`}>{t(key)}</em>;
+}
 
 // Choose which model runs a task. Every option says what it is good at; models that are
 // not installed can still be picked (the download prompt below the button then shows them),
@@ -30,13 +50,17 @@ export function ModelPicker({ options, value, onChange, models, compact = false 
   const name = (id) => byId[id]?.name || id;
   const label = (id) => (compact && byId[id]?.short) || name(id);
   const single = options.length === 1;
+  const currentCommercial = byId[value.model]?.commercial;
+  const compactTitle = compact
+    ? [value.strength, COMMERCIAL_LABEL[currentCommercial] ? t(COMMERCIAL_LABEL[currentCommercial]) : ""].filter(Boolean).join(" · ")
+    : undefined;
 
   return (
     <div className={compact ? "model-picker is-compact" : "model-picker"} ref={ref}>
       <button
         type="button"
         className="model-picker-button"
-        title={compact ? value.strength : undefined}
+        title={compactTitle}
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={single}
@@ -46,8 +70,9 @@ export function ModelPicker({ options, value, onChange, models, compact = false 
           <strong>
             {label(value.model)}
             {value.recommended && !compact ? <em className="model-badge">{t("推荐")}</em> : null}
+            {!compact ? <CommercialBadge commercial={currentCommercial} /> : null}
           </strong>
-          {compact ? null : <small>{value.strength}</small>}
+          {compact ? (currentCommercial === "yes" ? null : <CommercialBadge commercial={currentCommercial} compact />) : <small>{value.strength}</small>}
         </span>
         {single ? null : <CaretDown size={16} />}
       </button>
@@ -73,6 +98,7 @@ export function ModelPicker({ options, value, onChange, models, compact = false 
                     <strong>
                       {name(o.model)}
                       {o.recommended ? <em className="model-badge">{t("推荐")}</em> : null}
+                      <CommercialBadge commercial={m?.commercial} />
                     </strong>
                     <span>{o.strength}</span>
                     <small>

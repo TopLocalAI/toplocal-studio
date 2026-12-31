@@ -37,6 +37,23 @@ class DownloadError(Exception):
     pass
 
 
+def _require_models_dir() -> None:
+    if not config.models_dir_ready():
+        raise DownloadError(tr("模型目录不可用，请检查磁盘或网络盘是否已连接"))
+
+
+def _existing_parts_bytes(dest: Path) -> int:
+    """Bytes already downloaded in resumable .part<N> segment files."""
+    if not dest.parent.exists():
+        return 0
+    prefix = dest.name + ".part"
+    return sum(
+        p.stat().st_size
+        for p in dest.parent.glob(prefix + "*")
+        if p.is_file() and p.name[len(prefix):].isdigit()
+    )
+
+
 class Download:
     def __init__(self, model_id: str):
         self.model_id = model_id
@@ -124,6 +141,7 @@ def _sha256(path: Path) -> str:
 
 
 async def _fetch_file(session, source: dict, f: dict, dl: Download) -> None:
+    _require_models_dir()
     dest: Path = f["dest"]
     dest.parent.mkdir(parents=True, exist_ok=True)
     url = f"{_base_url()}/{source['repo']}/resolve/main/{quote(f['path'])}"
@@ -161,6 +179,9 @@ class DownloadManager:
     def status(self) -> dict:
         return {k: v.public() for k, v in self.downloads.items()}
 
+    def active(self) -> bool:
+        return any(d.state in ("running", "verifying") for d in self.downloads.values())
+
     def start(self, model_id: str) -> Download:
         model = catalog.by_id(model_id)
         if model is None or not model.get("sources"):
@@ -182,26 +203,37 @@ class DownloadManager:
 
     async def _run(self, model: dict, dl: Download) -> None:
         try:
+            _require_models_dir()
             connector = aiohttp.TCPConnector(ssl=_ssl_context())
             async with aiohttp.ClientSession(connector=connector,
                                              timeout=aiohttp.ClientTimeout(total=None, connect=30)) as session:
                 plan = []
                 for source in model["sources"]:
-                    for f in await _list_files(session, source):
+                    files = await _list_files(session, source)
+                    if not files:
+                        raise DownloadError(tr("没有找到可下载的模型文件"))
+                    for f in files:
                         plan.append((source, f))
+                if not plan:
+                    raise DownloadError(tr("没有找到可下载的模型文件"))
                 todo = [(s, f) for s, f in plan if not f["dest"].exists()]
                 dl.total_bytes = sum(f["size"] for _, f in todo)
-                dl.done_bytes = sum(p.stat().st_size for _, f in todo
-                                    for p in f["dest"].parent.glob(f["dest"].name + ".part*"))
-                free = shutil.disk_usage(config.MODELS_DIR if config.MODELS_DIR.exists() else config.DATA_DIR).free
-                if dl.total_bytes - dl.done_bytes > free - 2 * 1024**3:
-                    raise DownloadError(tr("磁盘空间不足：需要约 {size} GB", size=f"{dl.total_bytes / 1024**3:.1f}"))
+                dl.done_bytes = sum(_existing_parts_bytes(f["dest"]) for _, f in todo)
+                if todo:
+                    # Peak extra space: remaining bytes + largest file duplicated while merging parts + 2 GB headroom.
+                    remaining = max(0, dl.total_bytes - dl.done_bytes)
+                    largest = max(f["size"] for _, f in todo)
+                    needed = remaining + largest + 2 * 1024**3
+                    free = shutil.disk_usage(config.existing_ancestor(config.MODELS_DIR)).free
+                    if needed > free:
+                        raise DownloadError(tr("磁盘空间不足：需要约 {size} GB", size=f"{needed / 1024**3:.1f}"))
                 for source, f in todo:
                     if dl.state == "cancelled":
                         return
                     await _fetch_file(session, source, f, dl)
                 if dl.state == "cancelled":
                     return
+                _require_models_dir()
                 manifest = _manifest_path(model["id"])
                 manifest.parent.mkdir(parents=True, exist_ok=True)
                 manifest.write_text(json.dumps([f["dest"].relative_to(config.MODELS_DIR).as_posix() for _, f in plan]), encoding="utf-8")
@@ -230,6 +262,7 @@ def remove(model_id: str) -> None:
     model = catalog.by_id(model_id)
     if model is None:
         raise KeyError(model_id)
+    _require_models_dir()
     manifest = _manifest_path(model_id)
     files = _manifest_files(model_id) or model.get("files", []) + list(model.get("parts", {}).values()) + model.get("choices", [])
     # Files shared with another installed model (e.g. the Qwen3 text encoder) stay.

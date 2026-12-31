@@ -1,6 +1,6 @@
 [package]
 name = "toplocal-studio"
-version = "0.1.0"
+version = "0.2.0"
 license = "Apache-2.0"
 repository = "https://github.com/TopLocalAI/toplocal-studio"
 description = "TopLocal Studio — image, video, music and speech generation on your own computer"
@@ -21,3 +21,8 @@ getrandom = "0.2"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+
+# Stripping leaves proc-macro dylibs with a misaligned string table, which macOS 27 refuses to
+# load ("can't find crate for ctor_proc_macro"). Only affects build-time code.
+[profile.release.build-override]
+strip = "none"

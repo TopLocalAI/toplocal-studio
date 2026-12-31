@@ -4,17 +4,48 @@ measured on Windows hardware). Needs the 24–32 GB memory class; below that it 
 """
 import asyncio
 import json
+import math
 import random
 import time
 
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps
 
 from .. import catalog, config, system, uploads
 from ..i18n import tr
-from ..jobs import Job, JobFailed
+from ..jobs import Job, JobCancelled, JobFailed
 from . import llm, media, sdcpp
 
 PIXELS = {"480p": 832 * 480, "720p": 1280 * 704}
+# 64-aligned engine sizes so neither ltx-2-mlx nor sdcpp silently rounds or crops the frame.
+ENGINE_SIZES = {
+    "480p": {"9:16": (448, 832), "16:9": (832, 448), "1:1": (640, 640), "4:5": (576, 704)},
+    "720p": {"9:16": (704, 1280), "16:9": (1280, 704), "1:1": (960, 960), "4:5": (832, 1024)},
+}
+ASPECT_RATIOS = {"9:16": 9 / 16, "16:9": 16 / 9, "1:1": 1.0, "4:5": 4 / 5}
+CAMERA_PROMPTS = {
+    "fixed": (
+        "Static locked-off tripod shot, the camera does not move, and the framing stays identical from "
+        "start to end. The subject stays in place facing the same direction, kept fully in frame "
+        "without cropping the top or head."
+    ),
+    "subtle": (
+        "Very gentle, subtle natural camera drift with minimal motion, keeping the framing steady and "
+        "the subject comfortably inside the frame from start to end."
+    ),
+    "push-in": (
+        "Slow, very gentle camera push-in with small range, keeping the subject centered and the top "
+        "and head completely inside the frame throughout."
+    ),
+    "pull-out": (
+        "Slow, smooth camera pull-out gently widening the view, keeping the subject centered and "
+        "cleanly framed from start to end."
+    ),
+    "auto": "",
+}
+END_FRAME_PROMPT = (
+    "Smoothly and naturally transition from the first frame to the final frame "
+    "in one continuous shot with no cuts."
+)
 SECONDS = {3: 73, 5: 121, 8: 193}  # LTX frame counts are 8k + 1
 STAGES = [  # stdout marker -> (progress, label); labels are tr() keys
     ("[Loading text encoder", 5, "正在加载模型"),
@@ -41,10 +72,68 @@ def _source_description(ref) -> str:
     return (str(params.get("text", "")) + (f"（风格：{styles}）" if styles else ""))[:300]
 
 
-def _size(aspect: float, budget: int) -> tuple[int, int]:
-    h = (budget / aspect) ** 0.5
-    w = h * aspect
-    return max(256, int(w) // 32 * 32), max(256, int(h) // 32 * 32)
+def plan(aspect: str | None, ratio: float | None = None, resolution: str = "480p") -> tuple[int, int, int, int]:
+    """Return (engine_w, engine_h, out_w, out_h): 64-aligned engine frame and largest centered even crop."""
+    res = resolution if resolution in ENGINE_SIZES else "480p"
+    if aspect == "source" and ratio and ratio > 0:
+        target = max(0.4, min(2.5, float(ratio)))
+        budget = PIXELS[res]
+        best = None
+        for w in range(256, 2048, 64):
+            for h in range(256, 2048, 64):
+                area = w * h
+                if 0.85 * budget <= area <= 1.05 * budget:
+                    score = (abs(math.log((w / h) / target)), -area)
+                    if best is None or score < best[0]:
+                        best = (score, w, h)
+        _, engine_w, engine_h = best
+    else:
+        key = aspect if aspect in ASPECT_RATIOS else "16:9"
+        engine_w, engine_h = ENGINE_SIZES[res][key]
+        target = ASPECT_RATIOS[key]
+    if engine_w / engine_h > target:
+        out_h = engine_h - (engine_h % 2)
+        out_w = min(engine_w, max(2, int(round(out_h * target / 2)) * 2))
+    else:
+        out_w = engine_w - (engine_w % 2)
+        out_h = min(engine_h, max(2, int(round(out_w / target / 2)) * 2))
+    return engine_w, engine_h, out_w, out_h
+
+
+def compose_first_frame(im: Image.Image, engine_w: int, engine_h: int, out_w: int, out_h: int,
+                        fit: str = "contain") -> tuple[Image.Image, Image.Image]:
+    """Place the source image into the centered out box with blurred edge fill; return (first_frame, poster)."""
+    blur_radius = max(12, min(engine_w, engine_h) // 24)
+    canvas = ImageOps.fit(im, (engine_w, engine_h), method=Image.LANCZOS).filter(
+        ImageFilter.GaussianBlur(radius=blur_radius)
+    )
+    ox, oy = (engine_w - out_w) // 2, (engine_h - out_h) // 2
+    if fit == "cover":
+        fg = ImageOps.fit(im, (out_w, out_h), method=Image.LANCZOS)
+        canvas.paste(fg, (ox, oy))
+    else:
+        scale = min(out_w / im.width, out_h / im.height)
+        fw = max(1, min(out_w, round(im.width * scale)))
+        fh = max(1, min(out_h, round(im.height * scale)))
+        fg = im.resize((fw, fh), Image.LANCZOS)
+        canvas.paste(fg, (ox + (out_w - fw) // 2, oy + (out_h - fh) // 2))
+    poster = canvas.crop((ox, oy, ox + out_w, oy + out_h))
+    return canvas, poster
+
+
+def _append_instruction(prompt: str, suffix: str) -> str:
+    if not suffix:
+        return prompt
+    text = prompt.strip()
+    if not text:
+        return suffix
+    sep = " " if text.endswith((".", "!", "?", "。", "！", "？")) else ". "
+    return f"{text}{sep}{suffix}"
+
+
+def apply_camera(prompt: str, camera: str) -> str:
+    """Append the deterministic English camera framing instruction for non-auto camera modes."""
+    return _append_instruction(prompt, CAMERA_PROMPTS.get(camera, ""))
 
 
 async def generate(job: Job) -> dict:
@@ -61,38 +150,68 @@ async def generate(job: Job) -> dict:
     seconds = int(p.get("seconds", 5)) if int(p.get("seconds", 5)) in SECONDS else 5
     resolution = p.get("resolution") if p.get("resolution") in PIXELS else "480p"
     seed = int(p.get("seed") or random.randint(1, 2**31 - 1))
+    has_source = bool(p.get("source"))
+    has_end = has_source and bool(p.get("end"))
+    aspect = p.get("aspect") if p.get("aspect") in (*ASPECT_RATIOS, "source") else ("source" if has_source else "16:9")
+    fit = p.get("fit") if p.get("fit") in ("contain", "cover") else "contain"
+    # Two keyframes may differ in composition, so default to auto camera unless the user chose one.
+    default_camera = "fixed" if (has_source and not has_end) else "auto"
+    camera = p.get("camera") if p.get("camera") in CAMERA_PROMPTS else default_camera
     job.title = text[:16]
     job.params = {**p, "seed": seed}
     job.dir.mkdir(parents=True, exist_ok=True)
 
+    ratio, first, last = None, None, None
+    src_im = None
+    if has_source:
+        src_im = uploads.open_image(uploads.resolve(p["source"]))
+        ratio = src_im.width / src_im.height
+        job.set_title("动起来 · {text}", text=text[:12])
+    engine_w, engine_h, out_w, out_h = plan(aspect, ratio, resolution)
+    if src_im is not None:
+        try:
+            first_im, poster_im = compose_first_frame(src_im, engine_w, engine_h, out_w, out_h, fit=fit)
+            first = job.dir / "first-frame.png"
+            first_im.save(first)
+            poster_im.save(job.dir / "poster.png")
+        finally:
+            src_im.close()
+    if has_end:
+        end_im = uploads.open_image(uploads.resolve(p["end"]))
+        try:
+            last_im, _ = compose_first_frame(end_im, engine_w, engine_h, out_w, out_h, fit=fit)
+            last = job.dir / "last-frame.png"
+            last_im.save(last)
+        finally:
+            end_im.close()
+
     prompt = text
     if p.get("enhance", True) and catalog.installed("llm.writer"):
         job.update(2, tr("正在补充镜头描述"))
-        prompt = await llm.video_prompt(job, text, bool(p.get("source")), _source_description(p.get("source")))
-        (job.dir / "prompt.txt").write_text(prompt, encoding="utf-8")
-    aspect, first = 16 / 9, None
-    if p.get("source"):
-        src = uploads.resolve(p["source"])
-        first = job.dir / "first-frame.png"
-        with Image.open(src) as im:
-            im = im.convert("RGB")
-            aspect = im.width / im.height
-            im.save(first)
-        job.set_title("动起来 · {text}", text=text[:12])
-    width, height = _size(aspect, PIXELS[resolution])
+        try:
+            prompt = await llm.video_prompt(job, text, has_source, _source_description(p.get("source")), camera=camera)
+        except JobCancelled:
+            raise
+        except Exception:
+            prompt = text
+    prompt = apply_camera(prompt, camera)
+    if last:
+        prompt = _append_instruction(prompt, END_FRAME_PROMPT)
+    (job.dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+
     job.save()
     out = job.dir / "video.mp4"
     if config.DIFFUSION_ENGINE == "sdcpp":
-        await _generate_sdcpp(job, prompt, seconds, width, height, seed, first)
+        await _generate_sdcpp(job, prompt, seconds, engine_w, engine_h, out_w, out_h, seed, first, last)
     else:
-        await _generate_mlx(job, model, prompt, seconds, width, height, seed, first, mem)
+        await _generate_mlx(job, model, prompt, seconds, engine_w, engine_h, out_w, out_h, seed, first, mem, last)
     if not out.exists():
         raise JobFailed(tr("生成完成，但没有找到视频"))
-    return {"video": "video.mp4", "duration": await media.probe_duration(out), "width": width, "height": height,
-            "poster": "first-frame.png" if first else None, "prompt": prompt}
+    return {"video": "video.mp4", "duration": await media.probe_duration(out), "width": out_w, "height": out_h,
+            "poster": "poster.png" if first else None, "prompt": prompt}
 
 
-async def _generate_sdcpp(job: Job, prompt, seconds, width, height, seed, first) -> None:
+async def _generate_sdcpp(job: Job, prompt, seconds, width, height, out_w, out_h, seed, first, last=None) -> None:
     raw = job.dir / "video.webm"
     args = [*sdcpp.base_args(), "-M", "vid_gen", "--diffusion-model", catalog.part("video.ltx25", "diffusion"),
             "--llm", catalog.part("video.ltx25", "llm"), "--vae", catalog.part("video.ltx25", "vae"),
@@ -105,23 +224,32 @@ async def _generate_sdcpp(job: Job, prompt, seconds, width, height, seed, first)
             "-o", raw]
     if first:
         args += ["-i", first]
+    if last:
+        args += ["--end-img", last]
     expected = 240 * (seconds / 5) * (width * height / PIXELS["480p"]) ** 1.2
     await sdcpp.run(job, args, steps=8, expected=expected, span=(18, 85), label="正在生成画面与声音",
                     decode_label="正在解码视频", log_name="ltx.log")
     if not raw.exists():
         raise JobFailed(tr("生成完成，但没有找到视频"))
     job.update(92, tr("正在合成视频与声音"))
-    await job.run([config.FFMPEG, "-y", "-v", "error", "-i", raw, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+    crop = ["-vf", f"crop={out_w}:{out_h}"] if (out_w, out_h) != (width, height) else []
+    await job.run([config.FFMPEG, "-y", "-v", "error", "-i", raw, *crop,
+                   "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
                    "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", job.dir / "video.mp4"],
                   log_name="ffmpeg.log")
     raw.unlink(missing_ok=True)
 
 
-async def _generate_mlx(job: Job, model, prompt, seconds, width, height, seed, first, mem) -> None:
+async def _generate_mlx(job: Job, model, prompt, seconds, width, height, out_w, out_h, seed, first, mem,
+                        last=None) -> None:
+    out = job.dir / "video.mp4"
+    frames = SECONDS[seconds]
     cmd = [*config.engine_cmd("ltx-2-mlx"), "generate", "--distilled", "--model", model.parent, "--prompt", prompt,
-           "--frames", SECONDS[seconds], "--frame-rate", "24", "--seed", seed, "--output", job.dir / "video.mp4",
+           "--frames", frames, "--frame-rate", "24", "--seed", seed, "--output", out,
            "--width", width, "--height", height]
-    if first:
+    if first and last:
+        cmd += ["--image", first, "0", "1.0", "--image", last, str(frames - 1), "1.0"]
+    elif first:
         cmd += ["--image", first]
     env = {}
     if system.tier(mem) == "32":
@@ -149,3 +277,6 @@ async def _generate_mlx(job: Job, model, prompt, seconds, width, height, seed, f
         await job.run(cmd, log_name="ltx.log", on_line=on_line, env=env)
     finally:
         ticker.cancel()
+    if out.exists() and (out_w, out_h) != (width, height):
+        job.update(95, tr("正在合成视频与声音"))
+        await media.crop_video(job, out, out_w, out_h)

@@ -18,11 +18,11 @@ from . import sdcpp
 
 ASPECTS = {  # ~1 MP, multiples of 16
     "1:1": (1024, 1024), "4:3": (1152, 864), "3:4": (864, 1152),
-    "16:9": (1280, 720), "9:16": (720, 1280),
+    "4:5": (896, 1120), "16:9": (1280, 720), "9:16": (720, 1280),
 }
 HD_ASPECTS = {  # ~2 MP, multiples of 16
     "1:1": (1440, 1440), "4:3": (1664, 1248), "3:4": (1248, 1664),
-    "16:9": (1920, 1088), "9:16": (1088, 1920),
+    "4:5": (1280, 1600), "16:9": (1920, 1088), "9:16": (1088, 1920),
 }
 HD_TIME = 2.2  # rough slowdown of a ~2 MP image over ~1 MP
 
@@ -31,6 +31,11 @@ def _hd(p: dict) -> bool:
     return p.get("size") == "hd"
 STYLE_PROMPTS = {
     "写实照片": "photorealistic photograph, natural light, high detail",
+    "写实人像": (
+        "realistic portrait photograph, natural skin texture with visible pores, authentic skin tone, "
+        "natural expression, dressed in clothes that fit the scene, 85mm portrait lens, soft natural light, "
+        "unretouched skin, no airbrushing"
+    ),
     "插画": "clean digital illustration, soft colors",
     "动漫": "anime style illustration",
     "3D": "3D render, soft studio lighting",
@@ -73,12 +78,14 @@ async def _run_sdcpp_checked(job: Job, args: list, out, *, hd: bool, steps: int,
 
 def _prepare_source(src, dest, max_pixels=1024 * 1024, multiple=16) -> tuple[int, int]:
     """Flatten to RGB PNG of at most `max_pixels` with sides divisible by `multiple`; returns the new size."""
-    with Image.open(src) as im:
-        im = im.convert("RGB")
+    im = uploads.open_image(src)
+    try:
         w, h = im.size
         scale = min(1.0, (max_pixels / (w * h)) ** 0.5)
         nw, nh = max(256, int(w * scale) // multiple * multiple), max(256, int(h * scale) // multiple * multiple)
         im.resize((nw, nh), Image.LANCZOS).save(dest)
+    finally:
+        im.close()
     return nw, nh
 
 
@@ -86,6 +93,17 @@ KLEIN = {"image.klein4b": "flux2-klein-4b", "image.klein9b": "flux2-klein-9b"}  
 QWEN = "image.qwen21"  # stable-diffusion.cpp on every platform; sides must be multiples of 32
 # Qwen-Image 2.1 Turbo's fixed 8-step schedule (CFG 1).
 QWEN_SIGMAS = "1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,0.0"
+
+
+QWEN_EDIT = "image.qwenedit"  # stable-diffusion.cpp on every platform, like QWEN
+
+
+def _qwen_edit_args(text: str) -> list:
+    lora = catalog.part(QWEN_EDIT, "lora")
+    return [*_sdcpp_model(QWEN_EDIT), "--llm_vision", catalog.part(QWEN_EDIT, "vision"), "--flow-shift", "3",
+            # Without this switch the 2511 weights edit much worse (sd.cpp docs/qwen_image_edit.md).
+            "--model-args", "qwen_image_zero_cond_t=true", "--offload-to-cpu",
+            "--lora-model-dir", lora.parent, "-p", f"{text}<lora:{lora.stem}:1>"]
 
 
 def _sdcpp_model(model_id: str) -> list:
@@ -184,12 +202,15 @@ async def edit(job: Job) -> dict:
     src = job.dir / "source.png"
     hd = _hd(p)
     slow = HD_TIME if hd else 1
-    width, height = _prepare_source(source, src, max_pixels=(1440 * 1440) if hd else 1024 * 1024)
+    qwen = model_id == QWEN_EDIT
+    width, height = _prepare_source(source, src, max_pixels=(1440 * 1440) if hd else 1024 * 1024,
+                                    multiple=32 if qwen else 16)
     out = job.dir / "image.png"
-    if config.DIFFUSION_ENGINE == "sdcpp":
-        expected = 60 if big else 30
-        await _run_sdcpp_checked(job, [*_sdcpp_model(model_id), "-r", src, "--cfg-scale", "1.0", "--steps", 4,
-                                       "--sampling-method", "euler", "-p", text, "-W", width, "-H", height, "-s", seed,
+    if config.DIFFUSION_ENGINE == "sdcpp" or qwen:
+        expected = 60 if big or qwen else 30
+        model_args = _qwen_edit_args(text) if qwen else [*_sdcpp_model(model_id), "-p", text]
+        await _run_sdcpp_checked(job, [*model_args, "-r", src, "--cfg-scale", "1.0", "--steps", 4,
+                                       "--sampling-method", "euler", "-W", width, "-H", height, "-s", seed,
                                        "-o", out], out, hd=hd, steps=4, expected=expected * slow)
         if not out.exists():
             raise JobFailed(tr("编辑完成，但没有找到图片"))

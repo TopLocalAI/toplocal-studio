@@ -10,6 +10,7 @@ import { MusicPage } from "./pages/MusicPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SpeechPage } from "./pages/SpeechPage";
 import { VideoPage } from "./pages/VideoPage";
+import "./styles/settings.css";
 
 function initialTheme() {
   try {
@@ -89,15 +90,20 @@ export function App() {
   // Once saved, reload what the service translates (feature and model names).
   const [serviceLanguage, setServiceLanguage] = useState(null);
   useEffect(() => {
-    if (service !== "ready") return;
+    if (service !== "ready") return undefined;
+    let cancelled = false;
     api
       .saveSettings({ language })
       .then(() => {
+        if (cancelled) return;
         setServiceLanguage(language);
         refreshSystem();
         window.dispatchEvent(new Event("toplocal:language")); // model lists reload translated
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [language, service, refreshSystem]);
 
   const features = system?.features || [];

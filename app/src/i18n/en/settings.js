@@ -1,5 +1,6 @@
 // English UI strings for Settings and Library, keyed by the Chinese source text.
 export default {
+  "{n} GB": "{n} GB",
   "官网": "Website",
   // Settings: module status
   "通用": "Shared",
@@ -10,6 +11,7 @@ export default {
 
   // Settings: this computer
   "{memory} GB 内存": "{memory} GB memory",
+  "{vram} GB 显存": "{vram} GB VRAM",
   "Apple Metal 加速": "Apple Metal acceleration",
   "{backend} 加速": "{backend} acceleration",
   "内存": "Memory",
@@ -31,6 +33,17 @@ export default {
 
   // Settings: model downloads
   "模型下载": "Model downloads",
+  "模型存放位置": "Model storage location",
+  "当前路径": "Current folder",
+  "可用空间 {size} GB": "{size} GB free",
+  "目录未连接": "Drive disconnected",
+  "磁盘或网络盘未连接：当前模型存放位置不可用。请重新连接后点击“重新检测”，或恢复默认位置。":
+    "Disk or network drive disconnected: the model folder is currently unavailable. Reconnect it and click Re-check, or reset to default.",
+  "输入新的绝对路径": "Enter a new absolute path",
+  "不会自动移动已下载的模型；可把原文件夹里的内容复制到新位置。":
+    "Already downloaded models will not be moved automatically. You can copy the contents of the previous folder to the new location.",
+  "默认位置：{path}": "Default location: {path}",
+  "正在保存…": "Saving…",
   "下载来源": "Download source",
   "国内镜像": "China mirror",
   "Hugging Face 访问令牌": "Hugging Face access token",

@@ -7,11 +7,38 @@ from ..jobs import Job, JobFailed
 
 LYRICS_SYSTEM = (
     "你是一位专业作词人。根据用户对歌曲的描述写一首可以直接演唱的歌词。"
-    "要求：使用和描述相同的语言；结构为 [Verse]、[Pre-Chorus]、[Chorus]、[Verse]、[Chorus]、[Bridge]、[Chorus]；"
-    "每段 2 到 4 行，每行不超过 14 个字；副歌押韵、朗朗上口；"
-    "中文歌词里不要夹杂任何英文单词；英文歌词全部用英文。"
+    "要求：严格按指定的歌词语言创作；结构为 [Verse]、[Pre-Chorus]、[Chorus]、[Verse]、[Chorus]、[Bridge]、[Chorus]；"
+    "每段 2 到 4 行；中文歌词每行不超过 14 个字，不要夹杂任何英文单词；"
+    "英文歌词全部用英文；法语歌词全部用自然法语，每行不超过约 9 个词，不要夹杂任何英文单词；"
+    "副歌押韵、朗朗上口。"
     "只输出歌词本身，每段前用英文方括号标出段落名，不要解释，不要标题。"
 )
+
+_FRENCH_EXPLICIT = re.compile(r"法语|\bfrench\b|\bfran[cç]ais\b", re.IGNORECASE)
+_FRENCH_ACCENTS = re.compile(r"[àâäæçéèêëîïôœùûüÿÀÂÄÆÇÉÈÊËÎÏÔŒÙÛÜŸ]")
+_FRENCH_WORDS = re.compile(
+    r"\b(?:le|la|les|un|une|des|du|de|et|est|sont|dans|avec|sous|pas|plus|"
+    r"je|tu|il|elle|nous|vous|ils|elles|mon|ma|mes|tes|ses|notre|votre|"
+    r"qui|que|quoi|mais|où|comme|tout|tous|toute|toutes|cette|ces|aux|au|ce|se|"
+    r"ne|suis|sommes|êtes|avoir|être|faire|cœur|coeur|amour|nuit|jour|vie|chanson|"
+    r"soleil|très|sans|chez|vers|entre|aussi|quand|bien|ici|là)\b"
+    r"|(?:^|[\s,(])(?:l'|d'|j'|n'|s'|c'|m'|t'|qu')",
+    re.IGNORECASE,
+)
+
+
+def detect_language(text: str, *, lyrics: bool = False) -> str:
+    """Detect zh/fr/en. A description may name the language ("a French song"); lyrics only show it."""
+    if not lyrics and _FRENCH_EXPLICIT.search(text):
+        return "fr"
+    if re.search(r"[\u4e00-\u9fff]", text):
+        return "zh"
+    accents = len(_FRENCH_ACCENTS.findall(text))
+    fr_words = {m.strip(" ,(").lower() for m in _FRENCH_WORDS.findall(text)}
+    words = re.findall(r"[A-Za-zÀ-ÿ]+", text)
+    if len(fr_words) >= 2 or accents >= 2 or (accents >= 1 and (len(fr_words) >= 1 or len(words) <= 3)):
+        return "fr"
+    return "en"
 
 
 def _chatml(system: str, user: str) -> str:
@@ -41,21 +68,25 @@ def clean_lyrics(text: str) -> str:
             if lines and lines[-1]:
                 lines.append("")
             continue
-        if re.match(r"^(歌词|标题|Title|Lyrics)[:：]", line):
+        if re.match(r"^(歌词|标题|Title|Lyrics|Paroles|Titre)\s*[:：]", line, re.IGNORECASE):
             continue
         lines.append(line)
     return "\n".join(lines).strip()
 
 
-async def write_lyrics(job: Job, description: str, styles: list[str], seed: int) -> str:
-    chinese = bool(re.search(r"[\u4e00-\u9fff]", description))
+async def write_lyrics(job: Job, description: str, styles: list[str], seed: int, language: str = "") -> str:
+    lang = language if language in ("zh", "en", "fr") else detect_language(description)
     style = f"风格：{'、'.join(styles)}。" if styles else ""
-    # Style tags are Chinese labels; state the lyric language explicitly so an English
-    # description still gets English lyrics.
-    language = "歌词全部使用中文。" if chinese else "Write the lyrics entirely in English."
-    text = await complete(job, LYRICS_SYSTEM, f"{style}歌曲描述：{description}\n{language}", seed=seed)
+    # Style tags are Chinese labels; state the lyric language explicitly so non-Chinese
+    # descriptions still get lyrics in the requested language.
+    lang_hint = {
+        "zh": "歌词全部使用中文，每行不超过 14 个字，不要夹杂英文。",
+        "en": "Write the lyrics entirely in English.",
+        "fr": "Écris les paroles entièrement en français naturel, environ 9 mots maximum par ligne, sans aucun mot anglais.",
+    }[lang]
+    text = await complete(job, LYRICS_SYSTEM, f"{style}歌曲描述：{description}\n{lang_hint}", seed=seed)
     lyrics = clean_lyrics(text)
-    if chinese:
+    if lang == "zh":
         # Chinese song: drop stray Latin words inside lyric lines (section tags stay).
         lyrics = "\n".join(
             l if l.startswith("[") else re.sub(r"\s*[A-Za-z][A-Za-z'’-]*", "", l).strip()
@@ -69,23 +100,48 @@ async def write_lyrics(job: Job, description: str, styles: list[str], seed: int)
 VIDEO_SYSTEM = (
     "You write prompts for a text-to-video model. Rewrite the user's idea as one English paragraph "
     "of 60 to 110 words describing, in present tense: the main subject and its appearance, the action "
-    "as it unfolds over a few seconds, the setting, lighting and colors, the camera movement, and the "
-    "ambient sounds. Keep every concrete detail the user gave. Do not add text overlays or dialogue "
-    "unless asked. Output only the paragraph."
+    "as it unfolds over a few seconds, the setting, lighting and colors, {camera}and the ambient "
+    "sounds. Keep every concrete detail the user gave. Keep any quoted dialogue or spoken lines "
+    "verbatim in their original language. Do not add text overlays or dialogue unless asked. "
+    "Output only the paragraph."
 )
 
 
-async def video_prompt(job: Job, idea: str, from_image: bool, image_desc: str = "") -> str:
+IMAGE_MOTION_SYSTEM = (
+    "You write prompts for an image-to-video model. The first frame is a picture you cannot see. Rewrite the "
+    "user's request as 25 to 60 words of English in present tense describing only the motion, facial expression, "
+    "gestures and ambient sounds over a few seconds. Translate pronouns (elle = she, il = he); they are not names. "
+    "Call the main subject 'the subject', 'she' or 'he'. Never describe or guess the place, clothing, hair color, "
+    "age, lighting, colors, art style or medium, and never add people or objects the user did not mention. Keep any "
+    "quoted dialogue verbatim in its original language inside double quotes. Output only the prompt."
+)
+
+
+async def video_prompt(job: Job, idea: str, from_image: bool, image_desc: str = "", camera: str = "auto") -> str:
     """Expand a short idea into the detailed English prompt LTX works best with."""
+    cam = camera or "auto"
+    if cam == "auto":
+        system = VIDEO_SYSTEM.format(camera="the camera movement, ")
+    else:
+        system = VIDEO_SYSTEM.format(camera="") + (
+            " Do not describe any camera movement, panning, tilting, zooming, tracking, or framing changes."
+        )
     hint = ""
-    if from_image:
+    if from_image and image_desc:
         hint = ("The first frame is given as an image; describe the motion that follows and keep the exact "
                 "visual style of that image (for a painting or illustration, say so explicitly in the first "
-                "sentence and keep it that medium, never turn it into a photograph). ")
-        if image_desc:
-            hint += f"The image shows: {image_desc}. "
-        hint += "Motion requested: "
-    text = await complete(job, VIDEO_SYSTEM, hint + idea, max_tokens=260, temperature=0.6)
+                "sentence and keep it that medium, never turn it into a photograph). "
+                f"The image shows: {image_desc}. Motion requested: ")
+    elif from_image:
+        # The writer cannot see an uploaded picture: anything it says about looks or place is made up
+        # and pulls the video away from the photo, so it may only describe what moves and sounds.
+        system = IMAGE_MOTION_SYSTEM
+        if cam == "auto":
+            system += " You may add one gentle camera movement."
+        else:
+            system += " Do not mention the camera."
+        hint = "Motion requested: "
+    text = await complete(job, system, hint + idea, max_tokens=260, temperature=0.6)
     text = " ".join(text.split())
     return text if len(text) > 40 else idea
 
@@ -110,7 +166,9 @@ async def enhance(job: Job) -> dict:
     target = p.get("target")
     job.update(10, tr("正在润色"))
     if target == "video":
-        out = await video_prompt(job, text, bool(p.get("fromImage")))
+        from_image = bool(p.get("fromImage"))
+        camera = str(p.get("camera") or ("fixed" if from_image else "auto"))
+        out = await video_prompt(job, text, from_image, camera=camera)
     else:
         system = MUSIC_SYSTEM if target == "music" else IMAGE_SYSTEM
         out = await complete(job, system, text, max_tokens=300, temperature=0.7)

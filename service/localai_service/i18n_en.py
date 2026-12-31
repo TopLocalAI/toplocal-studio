@@ -193,4 +193,137 @@ EN: dict[str, str] = {
     "先写一句想法，再让写作助手润色": "Write an idea first, then let the writing assistant polish it.",
     "正在润色": "Polishing",
     "润色失败，请重试": "Polishing failed. Please try again.",
+
+    # 0.2.0
+    "有任务或下载正在进行，请完成后再更改模型位置":
+        "A job or download is running. Wait for it to finish before changing the model location.",
+    "HTDemucs（分轨）":
+        "HTDemucs (stems)",
+    "把歌曲分成人声、鼓、贝斯和其他乐器":
+        "Splits a song into vocals, drums, bass and other instruments",
+    "1 分钟歌曲约 20 秒":
+        "about 20 s per minute of music",
+    "速度快、风格多，可以设定时长，中文、英文、法文都能唱":
+        "Fast, many styles, adjustable length; sings in Chinese, English and French",
+    "更自然，支持法语、中英混读和声音克隆":
+        "More natural; French, mixed Chinese and English, and voice cloning",
+    "分轨模型未安装，请在设置里下载":
+        "Stem separation model not installed. Download it in Settings.",
+    "分轨 · {name}":
+        "Stems · {name}",
+    "正在加载分轨模型":
+        "Loading stem separation model",
+    "正在分离人声与乐器":
+        "Separating vocals and instruments",
+    "正在输出各条音轨":
+        "Writing separated stems",
+    "正在合成伴奏":
+        "Mixing accompaniment",
+    "分轨完成，但没有找到音轨文件":
+        "Stem separation finished, but no stem files were found.",
+    "低沉男声 · 法语":
+        "Deep male · French",
+    "年轻男声 · 法语":
+        "Young male · French",
+    "柔和女声 · 法语":
+        "Soft female · French",
+    "专业女声 · 法语":
+        "Professional female · French",
+    "纪录片旁白 · 法语":
+        "Documentary narrator · French",
+    "电视主持 · 法语":
+        "TV presenter · French",
+    "中文音色暂不支持朗读法语，请改选法语音色或使用自己的录音":
+        "Chinese voices cannot read French well. Choose a French voice or use your own recording.",
+    "极速模型暂不支持该语言，请在设置里下载标准或高精度语音识别模型":
+        "The fast model doesn't support this language yet. Download the Standard or Accurate speech model in Settings.",
+    "法语参考音频文件缺失":
+        "French reference audio file is missing.",
+    "模型目录不可用，请检查磁盘或网络盘是否已连接":
+        "Model folder is unavailable. Check that the disk or network drive is connected.",
+    "没有找到可下载的模型文件":
+        "No downloadable model files were found.",
+    "模型目录路径无效":
+        "Invalid model folder path.",
+    "模型目录必须是绝对路径":
+        "Model folder must be an absolute path.",
+    "所选目录不存在":
+        "The selected folder does not exist.",
+    "所选路径不是文件夹":
+        "The selected path is not a folder.",
+    "所选目录没有写入权限":
+        "No write permission for the selected folder.",
+
+    # 0.2.0
+    "换场景、换衣服时人物最像本人，适合保持角色一致":
+        "Keeps a person most recognizable across new scenes and outfits; best for consistent characters",
+    "独立显卡约 1 分钟": "about 1 min on a graphics card",
+    "Mac 上较慢：M2 约 20 分钟，芯片越强越快":
+        "slower on Mac: about 20 min on an M2, less on faster chips",
+
+    # 0.2.0
+    "Qwen3-ForcedAligner（字幕精确对齐）":
+        "Qwen3-ForcedAligner (precise subtitles)",
+
+    # 0.2.0
+    "{name} · 重做":
+        "{name} · Repaint",
+    "请指定有效的重做起止时间":
+        "Please specify a valid start and end time.",
+    "开始时间不能小于 0 秒":
+        "Start time cannot be less than 0 seconds.",
+    "结束时间必须大于开始时间":
+        "End time must be after start time.",
+    "选段时长不能少于 3 秒":
+        "Selected section must be at least 3 seconds long.",
+    "选段时长不能超过 60 秒":
+        "Selected section cannot exceed 60 seconds.",
+    "结束时间不能超过歌曲总时长":
+        "End time cannot exceed the song's duration.",
+    "音频时长不足 3 秒，无法选段重做":
+        "Audio is shorter than 3 seconds and cannot be repainted.",
+    "正在分析原曲选段":
+        "Analyzing original section",
+    "正在重做选段":
+        "Repainting selected section",
+    "正在衔接原曲":
+        "Blending with original audio",
+    "正在精确对齐字幕":
+        "Aligning subtitles",
+    "找不到原始转写作品":
+        "Original transcript not found.",
+    "请输入修改后的文字":
+        "Enter the edited text.",
+    "文字稿":
+        "Transcript",
+    "正在重新对齐字幕":
+        "Updating subtitle timings",
+    "找不到原始字幕时间信息":
+        "Original subtitle timings not found.",
+    "音频":
+        "Audio",
+    "去配乐模型未安装，请在设置里下载":
+        "Voice isolation model not installed. Download it in Settings.",
+    "去配乐 · {name}":
+        "Voice only · {name}",
+    "正在加载人声分离模型":
+        "Loading voice isolation model",
+    "正在分离人声与背景音":
+        "Separating voice from background",
+    "正在输出音频":
+        "Writing audio files",
+    "去配乐完成，但没有找到音轨文件":
+        "Voice isolation finished, but no audio tracks were found.",
+    "正在合成背景音":
+        "Mixing background track",
+    "正在合成视频":
+        "Building video with isolated voice",
+
+    # 0.2.0
+    "没有检测到说话的声音。如果是歌曲，或背景音乐很大，请先用“去配乐”提取人声，再转写":
+        "No speech detected. For songs or loud background music, use “Voice only” first, then transcribe the result.",
+
+    # 0.2.0
+    "FunASR 模型许可证：可以自由使用，使用和分享时须注明来源与作者，并保留模型名称。":
+        "FunASR Model License: free to use; credit the source and authors and keep the model name when using or sharing it.",
 }

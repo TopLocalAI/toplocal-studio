@@ -29,6 +29,21 @@ async def finish_audio(job: Job, wav: Path, m4a: Path) -> None:
     ], log_name="ffmpeg.log")
 
 
+async def crop_video(job: Job, path: Path, width: int, height: int) -> None:
+    """Center-crop a video in place via a temporary file, keeping the audio track untouched."""
+    tmp = path.with_suffix(".crop.mp4")
+    try:
+        await job.run([
+            config.FFMPEG, "-y", "-v", "error", "-i", path,
+            "-vf", f"crop={width}:{height}",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+            "-c:a", "copy", "-movflags", "+faststart", tmp,
+        ], log_name="ffmpeg.log")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 async def export_visual_video(job: Job, audio: Path, visual: str, out: Path) -> None:
     visual = visual if visual in VISUALS else "flow"
     duration = await probe_duration(audio) or 1.0

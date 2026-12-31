@@ -29,6 +29,16 @@ export default {
   "移除": "Remove",
   "所有处理均在本机完成": "Everything runs on this computer",
 
+  // Presets
+  "预设": "Presets",
+  "选择预设…": "Choose preset…",
+  "保存当前设置": "Save current settings",
+  "输入预设名称": "Preset name",
+  "重命名": "Rename",
+  "恢复默认": "Reset defaults",
+  "删除“{name}”？": "Delete \"{name}\"?",
+  "最多保存 {n} 个预设": "Up to {n} presets",
+
   // Model download gate
   "正在下载模型": "Downloading models",
   "首次使用需要下载模型": "Models needed for first use",

@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowsClockwise, DownloadSimple, FilmSlate, MagicWand, PencilSimple, Sparkle } from "@phosphor-icons/react";
 import { api, fileUrl, saveResult } from "../api";
+import { AspectPicker } from "../components/AspectPicker";
 import { SourcePicker } from "../components/SourcePicker";
 import { JobOverlay } from "../components/JobOverlay";
 import { ModelGate } from "../components/ModelGate";
 import { ModelPicker } from "../components/ModelPicker";
+import { PresetBar } from "../components/PresetBar";
 import { PromptBox } from "../components/PromptBox";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Welcome } from "../components/Welcome";
@@ -15,34 +17,66 @@ import { Toast, useToast } from "../components/Toast";
 import { useJob } from "../hooks/useJob";
 import { t } from "../i18n";
 
-const ASPECTS = ["1:1", "4:3", "3:4", "16:9", "9:16"];
+const ASPECTS = ["1:1", "4:3", "3:4", "4:5", "16:9", "9:16"];
 const SIZES = [
   { id: "standard", label: "标准", hint: "约 100 万像素" },
   { id: "hd", label: "高清", hint: "约 200 万像素，耗时约两倍" },
 ];
-
-// The ratio's outline inside a 16 px box.
-function AspectGlyph({ ratio }) {
-  const [w, h] = ratio.split(":").map(Number);
-  const style = w >= h ? { width: 16, height: (16 * h) / w } : { width: (16 * w) / h, height: 16 };
-  return <i className="aspect-glyph" style={style} />;
-}
+const STYLES = ["写实照片", "写实人像", "插画", "动漫", "3D", "水墨", "海报", "电影感"];
 
 function SizePicker({ value, onChange }) {
+  const refs = useRef([]);
+  const activeIndex = SIZES.findIndex((s) => s.id === value);
+
+  const move = (nextIndex) => {
+    const target = SIZES[nextIndex];
+    if (!target) return;
+    onChange(target.id);
+    refs.current[nextIndex]?.focus();
+  };
+
+  const onKeyDown = (e, index) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      e.preventDefault();
+      move((index + 1) % SIZES.length);
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      e.preventDefault();
+      move((index - 1 + SIZES.length) % SIZES.length);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      move(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      move(SIZES.length - 1);
+    }
+  };
+
   return (
     <div className="segmented size-picker" role="radiogroup" aria-label={t("清晰度")}>
-      {SIZES.map((s) => (
-        <button key={s.id} type="button" role="radio" aria-checked={value === s.id} title={t(s.hint)}
-          className={value === s.id ? "is-active" : ""} onClick={() => onChange(s.id)}>
-          {t(s.label)}
-        </button>
-      ))}
+      {SIZES.map((s, index) => {
+        const selected = value === s.id;
+        return (
+          <button
+            key={s.id}
+            ref={(el) => { refs.current[index] = el; }}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            tabIndex={selected || (activeIndex === -1 && index === 0) ? 0 : -1}
+            title={t(s.hint)}
+            className={selected ? "is-active" : ""}
+            onClick={() => onChange(s.id)}
+            onKeyDown={(e) => onKeyDown(e, index)}
+          >
+            {t(s.label)}
+          </button>
+        );
+      })}
     </div>
   );
 }
-const STYLES = ["写实照片", "插画", "动漫", "3D", "水墨", "海报", "电影感"];
 
-export function ImagePage({ active = true, features, serviceReady, onAnimate , onModelsChanged }) {
+export function ImagePage({ active = true, features, serviceReady, onAnimate, onModelsChanged }) {
   const [mode, setMode] = useState("generate");
   const [text, setText] = useState("");
   const [editText, setEditText] = useState("");
@@ -106,10 +140,32 @@ export function ImagePage({ active = true, features, serviceReady, onAnimate , o
     setError("");
   };
 
+  const applyPreset = (v) => {
+    if (!v || typeof v !== "object") return;
+    if (Array.isArray(v.styles)) setStyles(v.styles.filter((s) => STYLES.includes(s)).slice(0, 3));
+    if (ASPECTS.includes(v.aspect)) setAspect(v.aspect);
+    if (SIZES.some((s) => s.id === v.size)) setSize(v.size);
+    if (v.model) setGenModel(v.model);
+  };
+
+  const currentAsSource = () => {
+    const src = {
+      library: current.id,
+      file: current.result.image,
+      preview: fileUrl(current.id, current.result.image),
+      name: current.title,
+    };
+    if (current.result?.width && current.result?.height) {
+      src.width = current.result.width;
+      src.height = current.result.height;
+    }
+    return src;
+  };
+
   const editThis = () => {
     if (!current) return;
     setMode("edit");
-    setSource({ library: current.id, file: current.result.image, preview: fileUrl(current.id, current.result.image) });
+    setSource(currentAsSource());
   };
 
   const canRun =
@@ -132,6 +188,11 @@ export function ImagePage({ active = true, features, serviceReady, onAnimate , o
 
         {mode === "generate" ? (
           <>
+            <PresetBar
+              module="image"
+              values={{ styles, aspect, size, model: genModel?.model || "" }}
+              onApply={applyPreset}
+            />
             <PromptBox
               id="img-text"
               label={t("描述画面")}
@@ -155,15 +216,7 @@ export function ImagePage({ active = true, features, serviceReady, onAnimate , o
             </div>
             <div className="field-group">
               <span className="field-label">{t("画面比例")}</span>
-              <div className="segmented aspect-picker" role="radiogroup" aria-label={t("画面比例")}>
-                {ASPECTS.map((a) => (
-                  <button key={a} type="button" role="radio" aria-checked={aspect === a}
-                    className={aspect === a ? "is-active" : ""} onClick={() => setAspect(a)}>
-                    <span className="aspect-box"><AspectGlyph ratio={a} /></span>
-                    {a}
-                  </button>
-                ))}
-              </div>
+              <AspectPicker options={ASPECTS} value={aspect} onChange={setAspect} label={t("画面比例")} />
             </div>
             <div className="field-row">
               <div className="field-group">
@@ -243,7 +296,7 @@ export function ImagePage({ active = true, features, serviceReady, onAnimate , o
             <button type="button" className="button button-secondary" onClick={editThis}>
               <PencilSimple size={18} /> {t("编辑这张")}
             </button>
-            <button type="button" className="button button-secondary" onClick={() => onAnimate({ library: current.id, file: current.result.image, preview: fileUrl(current.id, current.result.image) })}>
+            <button type="button" className="button button-secondary" onClick={() => onAnimate(currentAsSource())}>
               <FilmSlate size={18} /> {t("让它动起来")}
             </button>
           </div>

@@ -39,7 +39,7 @@ export const MUSIC_MODES = [
     inputLabel: "描述你想要的歌",
     placeholder: "例如：一首雨夜城市感的华语流行歌，温柔女声，副歌有记忆点",
     defaultValue: "一首雨夜城市感的华语流行歌，温柔女声，副歌有记忆点",
-    maxLength: 200,
+    maxLength: 300,
   },
   {
     id: "lyrics",
@@ -56,11 +56,55 @@ export const MUSIC_MODES = [
     inputLabel: "描述你想要的氛围",
     placeholder: "例如：雨夜城市，电钢琴与柔和合成器，缓慢推进，电影感",
     defaultValue: "雨夜城市氛围，电钢琴与柔和合成器，缓慢推进，电影感",
-    maxLength: 200,
+    maxLength: 300,
   },
 ];
 
-export const MUSIC_STYLES = ["华语流行", "摇滚", "民谣", "电子", "古风", "温柔", "欢快", "伤感", "治愈", "女声", "男声", "钢琴", "电影感"];
+// Genre keys match the backend contract verbatim; display order adapts to UI language.
+export const MUSIC_GENRE_ORDER = {
+  fr: [
+    "Afrobeat", "Amapiano", "Coupé-Décalé", "Zouglou", "Afro Pop", "Afro Rap",
+    "Kompa", "Zouk", "Dancehall", "Reggae", "French Rap", "R&B",
+    "African Gospel", "Hip-hop", "非洲传统音乐", "流行", "摇滚", "电子",
+    "爵士", "民谣", "电影配乐", "交响管弦", "说唱", "华语流行", "古风",
+  ],
+  zh: [
+    "华语流行", "流行", "摇滚", "民谣", "电子", "说唱", "爵士", "古风",
+    "R&B", "电影配乐", "交响管弦", "Hip-hop", "Afrobeat", "Amapiano",
+    "Afro Pop", "Afro Rap", "Reggae", "Dancehall", "Kompa", "Zouk",
+    "Coupé-Décalé", "Zouglou", "African Gospel", "French Rap", "非洲传统音乐",
+  ],
+  en: [
+    "流行", "摇滚", "电子", "Hip-hop", "R&B", "民谣", "爵士", "电影配乐",
+    "交响管弦", "Afrobeat", "Amapiano", "Afro Pop", "Afro Rap", "Reggae",
+    "Dancehall", "Kompa", "Zouk", "Coupé-Décalé", "Zouglou", "African Gospel",
+    "French Rap", "非洲传统音乐", "华语流行", "说唱", "古风",
+  ],
+};
+
+export const MUSIC_VOCAL_STYLES = ["女声", "男声", "合唱"];
+export const MUSIC_MAX_STYLES = 6;
+
+export const MUSIC_STYLE_GROUPS = [
+  { id: "genre", label: "曲风", items: MUSIC_GENRE_ORDER.zh, searchable: true, collapsible: true },
+  { id: "mood", label: "情绪", items: ["温柔", "欢快", "伤感", "热血", "治愈", "电影感"] },
+  { id: "vocal", label: "人声", items: MUSIC_VOCAL_STYLES, single: true },
+  { id: "instrument", label: "乐器", items: ["钢琴", "吉他", "合成器", "弦乐", "非洲打击乐", "贝斯"] },
+];
+
+export const MUSIC_STYLES = MUSIC_STYLE_GROUPS.flatMap((g) => g.items);
+
+export function defaultMusicStyles(lang) {
+  return lang === "zh" ? ["华语流行", "温柔", "女声"] : ["流行", "女声"];
+}
+
+export const STEM_TRACKS = [
+  { id: "accompaniment", label: "伴奏" },
+  { id: "vocals", label: "人声" },
+  { id: "drums", label: "鼓" },
+  { id: "bass", label: "贝斯" },
+  { id: "other", label: "其他" },
+];
 
 export const VISUAL_STYLES = [
   { id: "flow", name: "流光", src: "/assets/visual-flow-city.png" },

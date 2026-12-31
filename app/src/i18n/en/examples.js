@@ -7,6 +7,9 @@ export default {
   "未下载": "Not downloaded",
   "需要 {memory} 以上内存": "Needs {memory}+ memory",
   "先下载所选模型": "Download the selected model first",
+  "可商用": "Commercial use OK",
+  "仅限非商用": "Non-commercial only",
+  "有条件商用": "Commercial with conditions",
 
   // Welcome and examples
   "试试这些例子，点一下就开始生成": "Try an example. One click starts generating",

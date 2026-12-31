@@ -7,9 +7,10 @@ import { VisualPreview } from "./VisualPreview";
 const SECTION_NAMES = {
   verse: "主歌", chorus: "副歌", "pre-chorus": "导歌", bridge: "桥段",
   intro: "前奏", outro: "尾声", instrumental: "间奏", hook: "副歌",
+  couplet: "主歌", refrain: "副歌", "pré-refrain": "导歌", pont: "桥段",
 };
 
-// Lyrics with the model's [Verse]/[Chorus] tags shown as small Chinese section labels.
+// Lyrics with the model's [Verse]/[Chorus] tags shown as localized section labels.
 function Lyrics({ text }) {
   return (
     <div className="quiet-lyrics">
@@ -26,7 +27,7 @@ function Lyrics({ text }) {
 }
 
 // Deterministic pseudo-waveform per song so the bar looks like "this song", not random noise.
-function bars(seed, count = 96) {
+export function waveformBars(seed, count = 96) {
   let x = 0;
   for (const ch of seed) x = (x * 31 + ch.charCodeAt(0)) >>> 0;
   return Array.from({ length: count }, (_, i) => {
@@ -36,10 +37,18 @@ function bars(seed, count = 96) {
   });
 }
 
-function Waveform({ seed, currentTime, duration, onSeek }) {
-  const heights = useMemo(() => bars(seed || "empty"), [seed]);
+function Waveform({ seed, currentTime, duration, onSeek, highlightRange }) {
+  const heights = useMemo(() => waveformBars(seed || "empty"), [seed]);
   const ref = useRef(null);
   const played = duration ? currentTime / duration : 0;
+  const rangeStyle = useMemo(() => {
+    if (!highlightRange || !duration || duration <= 0) return null;
+    const lo = Math.max(0, Math.min(1, highlightRange[0] / duration));
+    const hi = Math.max(lo, Math.min(1, highlightRange[1] / duration));
+    if (hi <= lo) return null;
+    return { left: `${lo * 100}%`, width: `${(hi - lo) * 100}%` };
+  }, [highlightRange, duration]);
+
   return (
     <div
       ref={ref}
@@ -59,6 +68,7 @@ function Waveform({ seed, currentTime, duration, onSeek }) {
         if (e.key === "ArrowLeft") onSeek(currentTime - 5);
       }}
     >
+      {rangeStyle ? <span className="quiet-wave-range" style={rangeStyle} aria-hidden="true" /> : null}
       {heights.map((h, i) => (
         <i key={i} style={{ height: `${h * 100}%` }} className={i / heights.length < played ? "is-played" : ""} />
       ))}
@@ -66,30 +76,62 @@ function Waveform({ seed, currentTime, duration, onSeek }) {
   );
 }
 
-export function MusicPlayer({ song, player, overlay, empty, visual }) {
+export function MusicPlayer({ song, player, overlay, empty, visual, onPlay, compare = null, highlightRange = null }) {
   const duration = player.duration || song?.result?.duration || 0;
   const lyrics = song?.result?.lyrics && song.result.lyrics !== "[instrumental]" ? song.result.lyrics : "";
+  const range = compare?.range || song?.result?.range || null;
+
+  const togglePlay = () => {
+    if (!player.isPlaying) onPlay?.();
+    player.toggle();
+  };
 
   // Space toggles playback when focus is not in a text field.
   useEffect(() => {
     const onKey = (e) => {
       if (e.code !== "Space" || ["TEXTAREA", "INPUT", "SELECT", "BUTTON"].includes(e.target.tagName)) return;
       e.preventDefault();
+      if (!player.isPlaying) onPlay?.();
       player.toggle();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [player]);
+  }, [player, onPlay]);
 
   return (
     <section className="quiet-player" aria-label={t("播放器")}>
       {song ? (
         <>
-          <header>
-            <h2>{song.title || t("未命名")}</h2>
-            <p>
-              {formatDuration(duration)} · {song.result?.engine === "chinese" ? t("中文精唱") : t("标准")} · {t("本机生成")}
-            </p>
+          <header className="quiet-header">
+            <div className="quiet-header-main">
+              <h2>{song.title || t("未命名")}</h2>
+              <p>
+                {formatDuration(duration)} · {song.result?.engine === "chinese" ? t("中文精唱") : t("标准")} · {t("本机生成")}
+                {range ? ` · ${t("重做区间 {start}–{end}", { start: formatDuration(range[0]), end: formatDuration(range[1]) })}` : ""}
+              </p>
+            </div>
+            {compare ? (
+              <div className="ab-switch" role="radiogroup" aria-label={t("版本对比")}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={compare.active === "original"}
+                  className={compare.active === "original" ? "is-active" : ""}
+                  onClick={() => compare.onChange("original")}
+                >
+                  {t("原版")}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={compare.active === "new"}
+                  className={compare.active === "new" ? "is-active" : ""}
+                  onClick={() => compare.onChange("new")}
+                >
+                  {t("新版")}
+                </button>
+              </div>
+            ) : null}
           </header>
           {visual ? (
             <div className={lyrics ? "player-media has-lyrics" : "player-media"}>
@@ -97,9 +139,15 @@ export function MusicPlayer({ song, player, overlay, empty, visual }) {
               {lyrics ? <Lyrics text={lyrics} /> : null}
             </div>
           ) : null}
-          <Waveform seed={song.id} currentTime={player.currentTime} duration={duration} onSeek={player.seek} />
+          <Waveform
+            seed={song.id}
+            currentTime={player.currentTime}
+            duration={duration}
+            onSeek={player.seek}
+            highlightRange={highlightRange}
+          />
           <div className="quiet-controls">
-            <button type="button" className="quiet-play" aria-label={player.isPlaying ? t("暂停") : t("播放")} onClick={player.toggle}>
+            <button type="button" className="quiet-play" aria-label={player.isPlaying ? t("暂停") : t("播放")} onClick={togglePlay}>
               {player.isPlaying ? <Pause size={20} weight="fill" /> : <Play size={20} weight="fill" />}
             </button>
             <button type="button" className="icon-button" aria-label={t("后退 10 秒")} onClick={() => player.skip(-10)}>

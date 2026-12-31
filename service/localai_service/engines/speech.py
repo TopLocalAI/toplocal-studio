@@ -1,27 +1,39 @@
 """Speech module through audio.cpp.
 
-Transcribe: ffmpeg → 16 kHz mono → Silero VAD chunks → ASR per chunk → TXT + SRT.
-The VAD chunk boundaries give real subtitle timings with every ASR model.
+Transcribe: ffmpeg → 16 kHz mono → Silero VAD chunks → ASR per chunk → TXT + SRT + words.json.
+The VAD chunk boundaries give real subtitle timings with every ASR model; enabling `precise`
+runs Qwen3-ForcedAligner over the chunks in batch mode for word-level timestamps.
 
-Synthesize: preset voices use Kokoro (fast, Chinese). Text with Latin words (Kokoro skips
-unknown ones) and cloned voices go through Qwen3-TTS, whose reference for a preset is a
-Kokoro rendering of that preset, so the voice stays the same.
+Retime: aligns edited transcript text back onto existing word timestamps without running an engine.
+
+Clean: separates voice from background music/noise with HTDemucs and remuxes video when present.
+
+Synthesize: Chinese preset voices use Kokoro (fast). Mixed Latin text, cloned voices,
+explicit non-Chinese languages, and bundled French preset voices go through Qwen3-TTS.
 """
+import asyncio
+import difflib
 import functools
 import json
 import re
+import shutil
+import time
 import wave
 from pathlib import Path
 
 import cn2an
 
-from .. import catalog, config, uploads
+from .. import catalog, config, procs, system, uploads
 from ..i18n import tr
-from ..jobs import Job, JobFailed
+from ..jobs import Job, JobCancelled, JobFailed
 from . import media
 
 VAD_MODEL = "assets/framework/models/silero_vad"  # relative to AUDIOCPP_ROOT
 SR = 16000
+ALIGN_BATCH_SIZE = 120  # caps per-process WAV PCM memory while keeping launches tiny on 1 h audio
+PAUSE_BREAK_SECONDS = 0.6
+MIN_CUE_SECONDS = 1.0
+MAX_CUE_SECONDS = 7.0
 
 ASR_MODELS = {
     "standard": ("speech.asr", "qwen3_asr"),
@@ -29,15 +41,109 @@ ASR_MODELS = {
     "fast": ("speech.asr-fast", "sense_asr"),
 }
 
+# Full English names expected by Qwen3-ASR (--language) and Qwen3-TTS (--language).
+QWEN_LANGUAGES = {
+    "zh": "Chinese",
+    "en": "English",
+    "yue": "Cantonese",
+    "fr": "French",
+    "es": "Spanish",
+    "de": "German",
+    "pt": "Portuguese",
+    "it": "Italian",
+    "ru": "Russian",
+    "ja": "Japanese",
+    "ko": "Korean",
+}
+TTS_LANGUAGES = {k: v for k, v in QWEN_LANGUAGES.items() if k != "yue"}
+SENSE_LANGUAGES = {"", "zh", "en", "yue", "ja", "ko"}
+
 KOKORO_VOICES = {
     "zf_xiaoxiao": "晓晓 · 女声", "zf_xiaoyi": "晓伊 · 女声", "zf_xiaobei": "晓北 · 女声", "zf_xiaoni": "晓妮 · 女声",
     "zm_yunxi": "云希 · 男声", "zm_yunjian": "云健 · 男声", "zm_yunyang": "云扬 · 男声", "zm_yunxia": "云夏 · 男声",
 }
 PRESET_REF_TEXT = "你好，很高兴认识你。今天天气不错，我们一起出去走走吧。"
 
+FRENCH_REF_TEXT = (
+    "À dix-sept heures, la réalisatrice retrouve son équipe devant le cinéma. "
+    "Le tournage n'est pas terminé : il reste vingt-trois scènes et un budget de 4 500 euros."
+)
+FRENCH_VOICES = {
+    "fr_homme_grave": ("低沉男声 · 法语", FRENCH_REF_TEXT),
+    "fr_homme_jeune": ("年轻男声 · 法语", FRENCH_REF_TEXT),
+    "fr_femme_douce": ("柔和女声 · 法语", FRENCH_REF_TEXT),
+    "fr_femme_pro": ("专业女声 · 法语", FRENCH_REF_TEXT),
+    "fr_documentaire": ("纪录片旁白 · 法语", FRENCH_REF_TEXT),
+    "fr_presentatrice": ("电视主持 · 法语", FRENCH_REF_TEXT),
+}
+
+_HANZI = re.compile(r"[\u4e00-\u9fff]")
+_KANA = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]")
+
+
+_FR_UNITS = ("zéro un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize "
+             "dix-sept dix-huit dix-neuf").split()
+_FR_TENS = {2: "vingt", 3: "trente", 4: "quarante", 5: "cinquante", 6: "soixante"}
+
+
+def _french_number(n: int) -> str:
+    """0 to 999 999 999 999 in words (1750 → mille sept cent cinquante)."""
+    if n < 20:
+        return _FR_UNITS[n]
+    if n < 70:
+        tens, unit = divmod(n, 10)
+        return _FR_TENS[tens] + ("" if not unit else " et un" if unit == 1 else f"-{_FR_UNITS[unit]}")
+    if n < 80:
+        return "soixante et onze" if n == 71 else f"soixante-{_FR_UNITS[n - 60]}"
+    if n < 100:
+        return "quatre-vingts" if n == 80 else f"quatre-vingt-{_FR_UNITS[n - 80]}"
+    if n < 1000:
+        head, rest = divmod(n, 100)
+        hundreds = "cent" if head == 1 else f"{_FR_UNITS[head]} cent"
+        return f"{hundreds} {_french_number(rest)}" if rest else hundreds + ("s" if head > 1 else "")
+    if n < 10**6:
+        head, rest = divmod(n, 1000)
+        # "cent" and "vingt" lose their plural s before "mille".
+        words = "mille" if head == 1 else re.sub(r"(cent|vingt)s$", r"\1", _french_number(head)) + " mille"
+    else:
+        size, name = (10**9, "milliard") if n >= 10**9 else (10**6, "million")
+        head, rest = divmod(n, size)
+        words = f"{_french_number(head)} {name}" + ("s" if head > 1 else "")
+    return f"{words} {_french_number(rest)}" if rest else words
+
+
+# 1 000 and up, with or without thousands spaces, and an optional decimal part. Not phone numbers,
+# codes (A3200) or dotted numbers.
+_FR_BIG_NUMBER = re.compile(r"(?<![\w.,])(?<!\d[ \u00a0\u202f])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{4,12})(?:,(\d{1,2}))?(?![\w]|[.,]\d|[ \u00a0\u202f]\d)")
+
+
+def _speakable(text: str, lang: str) -> str:
+    """Spell out large numbers in French: the model garbles them as digits (12 500, 8 200 000)."""
+    if lang != "fr":
+        return text
+
+    def words(m: re.Match) -> str:
+        digits = re.sub(r"\D", "", m.group(1))
+        if digits.startswith("0") or len(digits) > 12:
+            return m.group(0)
+        decimals = m.group(2)
+        tail = ""
+        if decimals:
+            tail = " virgule " + ("zéro " if decimals[0] == "0" and len(decimals) > 1 else "") + _french_number(int(decimals))
+        return _french_number(int(digits)) + tail
+
+    return _FR_BIG_NUMBER.sub(words, text)
+
+
+def voices() -> list[dict]:
+    return [
+        *({"id": vid, "name": tr(name), "language": "zh"} for vid, name in KOKORO_VOICES.items()),
+        *({"id": vid, "name": tr(name), "language": "fr"} for vid, (name, _) in FRENCH_VOICES.items()),
+    ]
+
 
 def _cli(*args) -> list:
-    return [config.AUDIOCPP_CLI, *args, "--backend", config.AUDIOCPP_BACKEND]
+    return [config.AUDIOCPP_CLI, *args, *system.audio_backend_args()]
 
 
 async def to_wav16k(job: Job, src: Path, dest: Path) -> float:
@@ -54,9 +160,43 @@ def _t2s():
     return opencc.OpenCC("t2s")
 
 
+def _should_simplify(lang: str, text: str) -> bool:
+    """Convert Traditional→Simplified only for Chinese, never corrupting Japanese kanji."""
+    if lang == "zh":
+        return True
+    if lang:
+        return False
+    return bool(_HANZI.search(text)) and not bool(_KANA.search(text))
+
+
 def _fmt_srt(t: float) -> str:
     ms = int(round(t * 1000))
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def _wrap_words(text: str, limit: int) -> list[str]:
+    words = text.split()
+    if not words:
+        return []
+    # Keep French spaced punctuation attached to the preceding word so lines never start with ":" or "?".
+    tokens: list[str] = []
+    for word in words:
+        if tokens and word in (":", ";", "!", "?", "»"):
+            tokens[-1] = f"{tokens[-1]} {word}"
+        else:
+            tokens.append(word)
+    lines, buf = [], ""
+    for tok in tokens:
+        if not buf:
+            buf = tok
+        elif len(buf) + 1 + len(tok) <= limit:
+            buf = f"{buf} {tok}"
+        else:
+            lines.append(buf)
+            buf = tok
+    if buf:
+        lines.append(buf)
+    return lines
 
 
 def _split_line(text: str, start: float, end: float, limit: int) -> list[tuple[float, float, str]]:
@@ -64,16 +204,36 @@ def _split_line(text: str, start: float, end: float, limit: int) -> list[tuple[f
     text = re.sub(r"<\|[^|]*\|>", "", text).strip()
     if not text:
         return []
-    parts = [p for p in re.split(r"(?<=[，。！？；,.!?;])\s*", text) if p]
-    lines, buf = [], ""
-    for part in parts:
-        if buf and len(buf) + len(part) > limit:
+    if _HANZI.search(text) or _KANA.search(text):
+        parts = [p for p in re.split(r"(?<=[，。！？；,.!?;])\s*", text) if p]
+        lines, buf = [], ""
+        for part in parts:
+            if buf and len(buf) + len(part) > limit:
+                lines.append(buf)
+                buf = part
+            else:
+                buf += part
+        if buf:
             lines.append(buf)
-            buf = part
-        else:
-            buf += part
-    if buf:
-        lines.append(buf)
+    else:
+        normalized = re.sub(r"\s+", " ", text).strip()
+        parts = [p.strip() for p in re.split(r"(?<=[,.!?;:])\s+", normalized) if p.strip()]
+        lines, buf = [], ""
+        for part in parts:
+            if len(part) > limit:
+                if buf and buf[-1] in ".!?":
+                    lines.append(buf)
+                    buf = ""
+                wrapped = _wrap_words(f"{buf} {part}" if buf else part, limit)
+                lines.extend(wrapped[:-1])
+                buf = wrapped[-1] if wrapped else ""
+            elif buf and len(buf) + 1 + len(part) > limit:
+                lines.append(buf)
+                buf = part
+            else:
+                buf = f"{buf} {part}" if buf else part
+        if buf:
+            lines.append(buf)
     total = sum(len(l) for l in lines)
     out, t = [], start
     for line in lines:
@@ -83,15 +243,495 @@ def _split_line(text: str, start: float, end: float, limit: int) -> list[tuple[f
     return out
 
 
+_CJK_CHAR = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]")
+_CJK_PUNCT = set("，。！？；：、（）《》【】「」『』")
+_OPEN_PUNCT = set("“‘（《【「『([«")
+_CLOSE_PUNCT = set("，。！？；：、”’）》】」』.,!?;:)]»…—")
+_FR_SPACED_CLOSE = {":", ";", "!", "?", "»"}
+_SENTENCE_END = re.compile(r"[。！？.!?][\"'”’»）)\]]*$")
+_CLAUSE_END = re.compile(r"[，、；：,;:\-—][\"'”’»）)\]]*$")
+_SRT_TIME = re.compile(r"(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})")
+_VIDEO_STREAM = re.compile(r"^\s*Stream #\d+:\d+[^:]*:\s*Video:", re.I)
+
+
+def _norm_word(token: str) -> str:
+    """Normalize a display or aligner token to compare letters/digits/CJK without punctuation."""
+    return re.sub(r"[\W_]+", "", token.lower())
+
+
+def _tokenize_display(text: str) -> list[str]:
+    """Split text into display tokens: per-character for CJK, per-word for space languages,
+    keeping punctuation and French spaced punctuation attached to neighboring tokens."""
+    cleaned = re.sub(r"<\|[^|]*\|>", "", text).strip()
+    if not cleaned:
+        return []
+    raw_parts = cleaned.split()
+    # Reattach French spaced punctuation before tokenizing CJK runs.
+    segments: list[str] = []
+    pending_open = ""
+    for part in raw_parts:
+        if part == "«":
+            pending_open = f"{pending_open}{part} " if pending_open else "« "
+        elif segments and part in _FR_SPACED_CLOSE:
+            segments[-1] = f"{segments[-1]} {part}"
+        else:
+            if pending_open:
+                part = f"{pending_open}{part}"
+                pending_open = ""
+            segments.append(part)
+    if pending_open:
+        if segments:
+            segments[-1] = f"{segments[-1]} {pending_open.strip()}"
+        else:
+            segments.append(pending_open.strip())
+
+    tokens: list[str] = []
+    for seg in segments:
+        if not _CJK_CHAR.search(seg):
+            tokens.append(seg)
+            continue
+        buf = ""
+        lead = ""
+        n = len(seg)
+        for idx, ch in enumerate(seg):
+            if _CJK_CHAR.match(ch):
+                if buf:
+                    tokens.append(buf)
+                    buf = ""
+                tokens.append(f"{lead}{ch}")
+                lead = ""
+            elif ch in _OPEN_PUNCT:
+                if buf:
+                    tokens.append(buf)
+                    buf = ""
+                lead += ch
+            elif ch in _CLOSE_PUNCT:
+                if buf:
+                    tokens.append(buf)
+                    buf = ""
+                if tokens:
+                    tokens[-1] += ch
+                else:
+                    lead += ch
+            elif ch == "-" and buf and idx + 1 < n and not _CJK_CHAR.match(seg[idx + 1]) and seg[idx + 1] not in _CLOSE_PUNCT:
+                buf += ch
+            else:
+                if lead:
+                    buf += lead
+                    lead = ""
+                buf += ch
+        if buf:
+            tokens.append(buf)
+        if lead:
+            if tokens:
+                tokens[-1] += lead
+            else:
+                tokens.append(lead)
+    return tokens
+
+
+def _join_tokens(tokens: list[str]) -> str:
+    """Reassemble display tokens with natural spacing for CJK, Latin, and mixed text."""
+    if not tokens:
+        return ""
+    out = [tokens[0]]
+    for tok in tokens[1:]:
+        prev = out[-1]
+        if not prev or not tok:
+            out.append(tok)
+        elif (_CJK_CHAR.search(prev) and _CJK_CHAR.search(tok)) or prev[-1] in _CJK_PUNCT:
+            out.append(tok)
+        else:
+            out.append(" " + tok)
+    return "".join(out)
+
+
+def _enforce_monotonic(words: list[dict]) -> list[dict]:
+    """Ensure every word has 0 <= s <= e and non-decreasing boundaries across the list."""
+    prev = 0.0
+    out: list[dict] = []
+    for item in words:
+        s = max(prev, round(float(item["s"]), 3))
+        e = max(s, round(float(item["e"]), 3))
+        out.append({"w": str(item["w"]), "s": s, "e": e})
+        prev = e
+    return out
+
+
+def _estimate_word_timings(tokens: list[str], start: float, end: float) -> list[dict]:
+    """Distribute [start, end] across display tokens proportionally to character length."""
+    if not tokens:
+        return []
+    span = max(0.0, end - start)
+    weights = [max(1, len(_norm_word(tok)) or len(tok)) for tok in tokens]
+    total = sum(weights)
+    t = max(0.0, start)
+    words: list[dict] = []
+    for tok, weight in zip(tokens, weights):
+        dur = span * weight / total
+        words.append({"w": tok, "s": t, "e": t + dur})
+        t += dur
+    return _enforce_monotonic(words)
+
+
+def _align_tokens_to_timed_words(
+    display_tokens: list[str],
+    timed_words: list[tuple[str, float, float]],
+    fallback_start: float,
+    fallback_end: float,
+) -> list[dict]:
+    """Map display tokens onto timed reference words via difflib, interpolating gaps monotonically."""
+    if not display_tokens:
+        return []
+    if not timed_words:
+        return _estimate_word_timings(display_tokens, fallback_start, fallback_end)
+
+    ref_norms = [_norm_word(w) for w, _, _ in timed_words]
+    tgt_norms = [_norm_word(t) for t in display_tokens]
+    matcher = difflib.SequenceMatcher(None, ref_norms, tgt_norms, autojunk=False)
+    out: list[dict] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for k in range(j2 - j1):
+                _, s, e = timed_words[i1 + k]
+                out.append({"w": display_tokens[j1 + k], "s": s, "e": e})
+        elif tag == "replace":
+            span_s = timed_words[i1][1]
+            span_e = timed_words[i2 - 1][2]
+            out.extend(_estimate_word_timings(display_tokens[j1:j2], span_s, max(span_s, span_e)))
+        elif tag == "insert":
+            prev_e = timed_words[i1 - 1][2] if i1 > 0 else fallback_start
+            next_s = timed_words[i2][1] if i2 < len(timed_words) else max(fallback_end, prev_e)
+            if next_s > prev_e:
+                out.extend(_estimate_word_timings(display_tokens[j1:j2], prev_e, next_s))
+            else:
+                for tok in display_tokens[j1:j2]:
+                    out.append({"w": tok, "s": prev_e, "e": prev_e})
+    return _enforce_monotonic(out)
+
+
+def _best_split_index(buf: list[dict]) -> int | None:
+    """Pick the cleanest split index inside buf: sentence end > clause end > pause > 0.25 s."""
+    n = len(buf)
+    if n < 2:
+        return None
+    min_k = max(1, n // 3)
+    for k in range(n - 1, 0, -1):
+        if _SENTENCE_END.search(buf[k - 1]["w"]):
+            return k
+    for k in range(n - 1, min_k - 1, -1):
+        if _CLAUSE_END.search(buf[k - 1]["w"]):
+            return k
+    best_k, best_gap = None, 0.25
+    for k in range(min_k, n):
+        gap = buf[k]["s"] - buf[k - 1]["e"]
+        if gap > best_gap:
+            best_gap = gap
+            best_k = k
+    return best_k
+
+
+def _rebalance_groups(groups: list[list[dict]], limit: int, forced: set[int], words: list[dict]) -> list[list[dict]]:
+    """Avoid a lone last word on its own line: share the sentence out over both lines instead."""
+    text = lambda g: _join_tokens([x["w"] for x in g]).strip()
+    starts_forced = {id(words[i]) for i in forced if i < len(words)}
+    out: list[list[dict]] = []
+    for g in groups:
+        prev = out[-1] if out else None
+        if (prev and len(text(g)) < limit * 0.3 and len(prev) > 2 and id(g[0]) not in starts_forced
+                and not _SENTENCE_END.search(prev[-1]["w"]) and g[0]["s"] - prev[-1]["e"] <= PAUSE_BREAK_SECONDS):
+            both = prev + g
+            total = len(text(both))
+
+            def cost(k: int) -> float:
+                left, right = len(text(both[:k])), len(text(both[k:]))
+                over = max(0, left - limit) + max(0, right - limit)
+                clause = 0 if _CLAUSE_END.search(both[k - 1]["w"]) else total * 0.15
+                return over * 100 + abs(left - right) + clause
+
+            k = min(range(1, len(both)), key=cost)
+            out[-1:] = [both[:k], both[k:]]
+        else:
+            out.append(g)
+    return out
+
+
+def _build_srt_from_words(
+    words: list[dict],
+    limit: int,
+    forced_breaks: set[int] | None = None,
+    total_duration: float = 0.0,
+) -> list[tuple[float, float, str]]:
+    """Break timed words into non-overlapping 1–7 s SRT cues respecting length, punctuation, pauses, and newlines."""
+    if not words:
+        return []
+    forced = forced_breaks or set()
+    groups: list[list[dict]] = []
+    buf: list[dict] = []
+
+    for i, w in enumerate(words):
+        if buf:
+            if i in forced:
+                groups.append(buf)
+                buf = []
+            elif w["s"] - buf[-1]["e"] > PAUSE_BREAK_SECONDS:
+                groups.append(buf)
+                buf = []
+            elif _SENTENCE_END.search(buf[-1]["w"]):
+                cur_dur = buf[-1]["e"] - buf[0]["s"]
+                if cur_dur >= MIN_CUE_SECONDS or (w["s"] - buf[-1]["e"]) > 0.3:
+                    groups.append(buf)
+                    buf = []
+
+        if buf:
+            cand_text = _join_tokens([x["w"] for x in buf] + [w["w"]])
+            cand_dur = w["e"] - buf[0]["s"]
+            if len(cand_text) > limit or cand_dur > MAX_CUE_SECONDS:
+                split_k = _best_split_index(buf)
+                if split_k is not None:
+                    groups.append(buf[:split_k])
+                    buf = buf[split_k:]
+                    # Still too long even after splitting inside buf: flush remainder before adding w.
+                    if buf:
+                        rem_text = _join_tokens([x["w"] for x in buf] + [w["w"]])
+                        rem_dur = w["e"] - buf[0]["s"]
+                        if len(rem_text) > limit or rem_dur > MAX_CUE_SECONDS:
+                            groups.append(buf)
+                            buf = []
+                else:
+                    groups.append(buf)
+                    buf = []
+        buf.append(w)
+
+    if buf:
+        groups.append(buf)
+
+    groups = _rebalance_groups(groups, limit, forced, words)
+    raw_cues: list[list] = []
+    for g in groups:
+        line = _join_tokens([x["w"] for x in g]).strip()
+        if not line:
+            continue
+        raw_cues.append([round(float(g[0]["s"]), 3), round(float(g[-1]["e"]), 3), line])
+
+    if not raw_cues:
+        return []
+
+    # Normalize cue intervals: extend short cues into following silence up to 1 s, repair zero-length
+    # cues (from edits inserted at zero-gap boundaries), and enforce non-overlapping monotonicity.
+    for k, cue in enumerate(raw_cues):
+        if k > 0 and cue[0] < raw_cues[k - 1][1]:
+            cue[0] = raw_cues[k - 1][1]
+        if cue[1] < cue[0]:
+            cue[1] = cue[0]
+        next_s = raw_cues[k + 1][0] if k + 1 < len(raw_cues) else None
+        if cue[1] - cue[0] < MIN_CUE_SECONDS:
+            if next_s is not None:
+                ceiling = next_s
+            else:
+                ceiling = max(total_duration, cue[1]) if total_duration > 0 else cue[0] + MIN_CUE_SECONDS
+            if ceiling > cue[1]:
+                cue[1] = round(min(cue[0] + MIN_CUE_SECONDS, ceiling), 3)
+
+    for k, cue in enumerate(raw_cues):
+        if cue[1] > cue[0]:
+            continue
+        # Borrow a small slice from adjacent cues if available so zero-length inserted lines stay visible.
+        if k > 0:
+            prev = raw_cues[k - 1]
+            prev_dur = prev[1] - prev[0]
+            if prev_dur > 0.12:
+                take = round(min(0.25, prev_dur / 3.0), 3)
+                prev[1] = round(prev[1] - take, 3)
+                cue[0] = prev[1]
+        if k + 1 < len(raw_cues):
+            nxt = raw_cues[k + 1]
+            nxt_dur = nxt[1] - nxt[0]
+            if nxt_dur > 0.12:
+                take = round(min(0.25, nxt_dur / 3.0), 3)
+                nxt[0] = round(nxt[0] + take, 3)
+                cue[1] = nxt[0]
+        if cue[1] <= cue[0]:
+            cue[1] = round(cue[0] + 0.1, 3)
+            if k + 1 < len(raw_cues) and raw_cues[k + 1][0] < cue[1]:
+                raw_cues[k + 1][0] = cue[1]
+                if raw_cues[k + 1][1] < raw_cues[k + 1][0]:
+                    raw_cues[k + 1][1] = raw_cues[k + 1][0]
+
+    # Final pass: guarantee strict s < e and e_k <= s_{k+1}.
+    prev_end = 0.0
+    final_cues: list[tuple[float, float, str]] = []
+    for s, e, line in raw_cues:
+        s = max(prev_end, round(s, 3))
+        e = max(round(s + 0.05, 3), round(e, 3))
+        final_cues.append((s, e, line))
+        prev_end = e
+    return final_cues
+
+
+def _format_srt(cues: list[tuple[float, float, str]]) -> str:
+    return "\n".join(f"{idx}\n{_fmt_srt(s)} --> {_fmt_srt(e)}\n{line}\n" for idx, (s, e, line) in enumerate(cues, 1))
+
+
+def _parse_srt(srt_text: str) -> list[tuple[float, float, str]]:
+    """Parse SRT cue blocks into (start_sec, end_sec, text) tuples."""
+    cues: list[tuple[float, float, str]] = []
+    blocks = re.split(r"\r?\n\s*\r?\n", srt_text.strip())
+    for block in blocks:
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        time_idx = next((i for i, ln in enumerate(lines) if _SRT_TIME.search(ln)), None)
+        if time_idx is None:
+            continue
+        m = _SRT_TIME.search(lines[time_idx])
+        if not m:
+            continue
+        h1, m1, s1, ms1, h2, m2, s2, ms2 = map(int, m.groups())
+        start = h1 * 3600 + m1 * 60 + s1 + ms1 / 1000.0
+        end = h2 * 3600 + m2 * 60 + s2 + ms2 / 1000.0
+        body = " ".join(lines[time_idx + 1:]).strip()
+        if body:
+            cues.append((start, max(start, end), body))
+    return cues
+
+
+def _words_from_srt(srt_text: str) -> list[dict]:
+    """Reconstruct approximate word timings from an older transcription that has no words.json."""
+    words: list[dict] = []
+    for start, end, body in _parse_srt(srt_text):
+        words.extend(_estimate_word_timings(_tokenize_display(body), start, end))
+    return _enforce_monotonic(words)
+
+
+def _align_language_for(lang: str, text: str) -> str:
+    """Qwen3-ForcedAligner requires a non-empty language; it only branches on Chinese/Cantonese vs space-delimited."""
+    if lang and lang in QWEN_LANGUAGES:
+        return QWEN_LANGUAGES[lang]
+    return "Chinese" if (_HANZI.search(text) and not _KANA.search(text)) else "English"
+
+
+async def _align_chunks_precise(
+    job: Job,
+    aligner_model: Path,
+    chunk_dir: Path,
+    chunk_items: list[tuple[dict, str, str]],
+    lang: str,
+) -> list[dict] | None:
+    """Run Qwen3-ForcedAligner in batched --request-sequence sessions over the VAD chunks.
+
+    Returns word timings aligned to each chunk's display tokens, or None if alignment fails.
+    """
+    alignable: list[tuple[dict, str, str, list[str]]] = []
+    for c, cid, cleaned in chunk_items:
+        tokens = _tokenize_display(cleaned)
+        if not tokens:
+            continue
+        alignable.append((c, cid, cleaned, tokens))
+    if not alignable:
+        return None
+
+    requests_to_run = [
+        {
+            "id": cid,
+            "audio": str(chunk_dir / f"{cid}.wav"),
+            "text": cleaned,
+            "language": _align_language_for(lang, cleaned),
+            "options": {"clamp_timestamps_to_audio": "true"},
+        }
+        for c, cid, cleaned, tokens in alignable
+        if any(_norm_word(t) for t in tokens) and (c["end_sample"] > c["start_sample"])
+    ]
+    if not requests_to_run:
+        return None
+
+    align_dir = job.dir / "align"
+    align_dir.mkdir(exist_ok=True)
+    aligned_by_id: dict[str, list[dict]] = {}
+    done_count = 0
+    total_reqs = len(requests_to_run)
+
+    def on_align_line(line: str) -> None:
+        nonlocal done_count
+        if line.startswith("request_id="):
+            done_count += 1
+            job.update(80 + 17 * min(1.0, done_count / total_reqs), tr("正在精确对齐字幕"))
+
+    try:
+        job.update(80, tr("正在精确对齐字幕"))
+        for b_idx in range(0, total_reqs, ALIGN_BATCH_SIZE):
+            batch = requests_to_run[b_idx:b_idx + ALIGN_BATCH_SIZE]
+            seq_path = align_dir / f"seq_{b_idx // ALIGN_BATCH_SIZE:03d}.json"
+            words_base = align_dir / f"w_{b_idx // ALIGN_BATCH_SIZE:03d}.json"
+            seq_path.write_text(json.dumps(batch, ensure_ascii=False), encoding="utf-8")
+            await job.run(
+                _cli(
+                    "--task", "align",
+                    "--family", "qwen3_forced_aligner",
+                    "--model", aligner_model,
+                    "--request-sequence", seq_path,
+                    "--words-out", words_base,
+                ),
+                cwd=config.AUDIOCPP_ROOT,
+                log_name="align.log",
+                on_line=on_align_line,
+            )
+            for req in batch:
+                cid = req["id"]
+                out_file = align_dir / f"{words_base.stem}_{cid}{words_base.suffix}"
+                if out_file.is_file():
+                    raw = json.loads(out_file.read_text(encoding="utf-8"))
+                    if isinstance(raw, list) and raw:
+                        aligned_by_id[cid] = raw
+    except JobCancelled:
+        raise
+    except Exception:
+        return None
+    finally:
+        shutil.rmtree(align_dir, ignore_errors=True)
+
+    if not aligned_by_id:
+        return None
+
+    all_words: list[dict] = []
+    for c, cid, _, tokens in alignable:
+        c_start = c["start_sample"] / SR
+        c_end = c["end_sample"] / SR
+        raw = aligned_by_id.get(cid)
+        if raw:
+            timed = []
+            for item in raw:
+                w_text = str(item.get("word", ""))
+                s = min(c_end, max(c_start, c_start + float(item.get("start_sample", 0)) / SR))
+                e = min(c_end, max(s, c_start + float(item.get("end_sample", 0)) / SR))
+                timed.append((w_text, s, e))
+            all_words.extend(_align_tokens_to_timed_words(tokens, timed, c_start, c_end))
+        else:
+            all_words.extend(_estimate_word_timings(tokens, c_start, c_end))
+    return _enforce_monotonic(all_words)
+
+
 async def transcribe(job: Job) -> dict:
     p = job.params
     source = uploads.resolve(p.get("source"))
+    req_lang = str(p.get("language") or "").strip().lower()
+    lang = req_lang if req_lang in QWEN_LANGUAGES else ""
+    precise_req = bool(p.get("precise", False))
     by_model = {m: q for q, (m, _) in ASR_MODELS.items()}
     tier = by_model.get(p.get("model")) or (p.get("quality") if p.get("quality") in ASR_MODELS else "standard")
     model_id, family = ASR_MODELS[tier]
+    # SenseVoice only supports auto/zh/en/yue/ja/ko; fall back to an installed Qwen3-ASR model.
+    if family == "sense_asr" and lang not in SENSE_LANGUAGES:
+        if catalog.model_path("speech.asr") is not None:
+            model_id, family = "speech.asr", "qwen3_asr"
+        elif catalog.model_path("speech.asr-hq") is not None:
+            model_id, family = "speech.asr-hq", "qwen3_asr"
+        else:
+            raise JobFailed(tr("极速模型暂不支持该语言，请在设置里下载标准或高精度语音识别模型"))
     model = catalog.model_path(model_id)
     if model is None:
         raise JobFailed(tr("语音识别模型未安装，请在设置里下载"))
+    aligner_model = catalog.model_path("speech.aligner") if (precise_req and family == "qwen3_asr") else None
     job.set_title("{name} · 文字稿", name=Path(p.get("sourceName") or source.name).stem[:20])
     job.save()
 
@@ -108,60 +748,332 @@ async def transcribe(job: Job) -> dict:
                   cwd=config.AUDIOCPP_ROOT, log_name="vad.log")
     chunks = json.loads(vad_json.read_text(encoding="utf-8")) if vad_json.exists() else []
     if not chunks:
-        raise JobFailed(tr("没有检测到说话的声音"))
+        raise JobFailed(tr("没有检测到说话的声音。如果是歌曲，或背景音乐很大，请先用“去配乐”提取人声，再转写"))
 
     chunk_dir = job.dir / "chunks"
     chunk_dir.mkdir(exist_ok=True)
-    with wave.open(str(wav)) as w:
-        frames = w.readframes(w.getnframes())
-    for c in chunks:
-        with wave.open(str(chunk_dir / f"{c['index']:05d}.wav"), "wb") as out:
-            out.setnchannels(1)
-            out.setsampwidth(2)
-            out.setframerate(SR)
-            out.writeframes(frames[c["start_sample"] * 2:c["end_sample"] * 2])
+    try:
+        with wave.open(str(wav)) as w:
+            frames = w.readframes(w.getnframes())
+        for c in chunks:
+            with wave.open(str(chunk_dir / f"{c['index']:05d}.wav"), "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(SR)
+                out.writeframes(frames[c["start_sample"] * 2:c["end_sample"] * 2])
 
-    texts: dict[str, str] = {}
-    current = {"id": None}
+        texts: dict[str, str] = {}
+        current = {"id": None}
+        asr_span = 65.0 if aligner_model is not None else 80.0
 
-    def on_line(line: str) -> None:
-        if line.startswith("request_id="):
-            current["id"] = line.split("=", 1)[1]
-        elif line.startswith("text_output=") and current["id"]:
-            texts[current["id"]] = texts.get(current["id"], "") + line.split("=", 1)[1]
-            job.update(15 + 80 * len(texts) / len(chunks), tr("正在识别文字"))
+        def on_line(line: str) -> None:
+            if line.startswith("request_id="):
+                current["id"] = line.split("=", 1)[1]
+            elif line.startswith("text_output=") and current["id"]:
+                texts[current["id"]] = texts.get(current["id"], "") + line.split("=", 1)[1]
+                job.update(15 + asr_span * len(texts) / len(chunks), tr("正在识别文字"))
 
-    job.update(15, tr("正在识别文字"))
-    args = ["--task", "asr", "--family", family, "--model", model, "--batch-audio-dir", chunk_dir]
-    if family == "qwen3_asr":
-        args += ["--text", ""]
-    if p.get("language") in ("zh", "en", "yue", "ja", "ko"):
-        args += ["--request-option", f"language={p['language']}"]
-    await job.run(_cli(*args), cwd=config.AUDIOCPP_ROOT, log_name="asr.log", on_line=on_line)
+        job.update(15, tr("正在识别文字"))
+        args = ["--task", "asr", "--family", family, "--model", model, "--batch-audio-dir", chunk_dir]
+        if family == "qwen3_asr":
+            args += ["--text", ""]
+            if lang:
+                # Qwen3-ASR prompts expect full English language names (e.g. "French", "Chinese").
+                args += ["--language", QWEN_LANGUAGES[lang]]
+        elif lang in ("zh", "en", "yue", "ja", "ko"):
+            # SenseVoice reads options["language"] as short codes (zh/en/yue/ja/ko).
+            args += ["--request-option", f"language={lang}"]
+        await job.run(_cli(*args), cwd=config.AUDIOCPP_ROOT, log_name="asr.log", on_line=on_line)
 
-    limit = 24 if re.search(r"[一-鿿]", "".join(texts.values())) else 60
-    srt, plain, n = [], [], 0
-    # Qwen3-ASR sometimes writes Mandarin in Traditional characters; the app is for
-    # Simplified-Chinese users, so convert unless Cantonese was chosen explicitly.
-    to_simplified = _t2s().convert if p.get("language") != "yue" else (lambda t: t)
-    for c in chunks:
-        text = to_simplified(texts.get(f"{c['index']:05d}", "").strip())
-        if not text:
-            continue
-        plain.append(re.sub(r"<\|[^|]*\|>", "", text))
-        for start, end, line in _split_line(text, c["start_sample"] / SR, c["end_sample"] / SR, limit):
-            n += 1
-            srt.append(f"{n}\n{_fmt_srt(start)} --> {_fmt_srt(end)}\n{line}\n")
-    if not plain:
-        raise JobFailed(tr("没有识别出文字"))
+        all_text = "".join(texts.values())
+        limit = 24 if (_HANZI.search(all_text) or _KANA.search(all_text)) else 60
+        to_simplified = _t2s().convert if _should_simplify(lang, all_text) else (lambda t: t)
+
+        chunk_items: list[tuple[dict, str, str]] = []
+        plain: list[str] = []
+        for c in chunks:
+            cid = f"{c['index']:05d}"
+            raw_text = to_simplified(texts.get(cid, "").strip())
+            cleaned = re.sub(r"<\|[^|]*\|>", "", raw_text).strip()
+            if not cleaned:
+                continue
+            plain.append(cleaned)
+            chunk_items.append((c, cid, cleaned))
+        if not plain:
+            raise JobFailed(tr("没有识别出文字"))
+
+        used_precise = False
+        words: list[dict] | None = None
+        if aligner_model is not None:
+            words = await _align_chunks_precise(job, aligner_model, chunk_dir, chunk_items, lang)
+            if words:
+                used_precise = True
+
+        if used_precise and words:
+            cues = _build_srt_from_words(words, limit, total_duration=duration)
+            srt_text = _format_srt(cues)
+        else:
+            # Estimate word timings from VAD chunk spans so editing / retiming always works.
+            est_words: list[dict] = []
+            est_cues: list[tuple[float, float, str]] = []
+            for c, _, cleaned in chunk_items:
+                c_start, c_end = c["start_sample"] / SR, c["end_sample"] / SR
+                est_cues.extend(_split_line(cleaned, c_start, c_end, limit))
+                est_words.extend(_estimate_word_timings(_tokenize_display(cleaned), c_start, c_end))
+            words = _enforce_monotonic(est_words)
+            srt_text = _format_srt(est_cues)
+    finally:
+        shutil.rmtree(chunk_dir, ignore_errors=True)
+
     joiner = "" if limit == 24 else " "
-    (job.dir / "transcript.txt").write_text(joiner.join(plain) + "\n", encoding="utf-8")
-    (job.dir / "subtitles.srt").write_text("\n".join(srt), encoding="utf-8")
-    for f in chunk_dir.iterdir():
-        f.unlink()
-    chunk_dir.rmdir()
-    return {"text": "transcript.txt", "srt": "subtitles.srt", "duration": duration,
-            "preview": joiner.join(plain)[:2000], "model": model_id}
+    full_text = joiner.join(plain)
+    (job.dir / "transcript.txt").write_text(full_text + "\n", encoding="utf-8")
+    (job.dir / "subtitles.srt").write_text(srt_text, encoding="utf-8")
+    (job.dir / "words.json").write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
+    return {
+        "text": "transcript.txt",
+        "srt": "subtitles.srt",
+        "duration": duration,
+        "preview": full_text[:2000],
+        "model": model_id,
+        "precise": used_precise,
+    }
+
+
+def _retime_words(
+    old_words: list[dict],
+    edited_text: str,
+    duration: float = 0.0,
+) -> tuple[list[dict], set[int]]:
+    """Align edited text onto previous word timestamps; newlines record forced SRT line breaks."""
+    lines = [ln.strip() for ln in edited_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    new_tokens: list[str] = []
+    forced_breaks: set[int] = set()
+    for line in lines:
+        if not line:
+            continue
+        toks = _tokenize_display(line)
+        if not toks:
+            continue
+        if new_tokens:
+            forced_breaks.add(len(new_tokens))
+        new_tokens.extend(toks)
+    if not new_tokens:
+        return [], set()
+    timed_ref = [(str(w["w"]), float(w["s"]), float(w["e"])) for w in old_words]
+    end_bound = max(duration, timed_ref[-1][2] if timed_ref else 0.0)
+    words = _align_tokens_to_timed_words(new_tokens, timed_ref, 0.0, end_bound)
+    return words, forced_breaks
+
+
+async def retime(job: Job) -> dict:
+    p = job.params
+    source_id = re.sub(r"[^0-9a-f]", "", str(p.get("source") or ""))
+    source_dir = config.LIBRARY_DIR / source_id if source_id else None
+    if not source_id or source_dir is None or not source_dir.is_dir():
+        raise JobFailed(tr("找不到原始转写作品"))
+
+    raw_text = str(p.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
+    clean_text = "\n".join(line.strip() for line in raw_text.split("\n")).strip()
+    if not clean_text:
+        raise JobFailed(tr("请输入修改后的文字"))
+
+    meta: dict = {}
+    meta_path = source_dir / "job.json"
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+    orig_result = meta.get("result") or {}
+    duration = float(orig_result.get("duration") or 0.0)
+
+    if isinstance(meta.get("titleTemplate"), list) and len(meta["titleTemplate"]) == 2:
+        job.title_template = meta["titleTemplate"]
+        job.title = tr(job.title_template[0], **job.title_template[1])
+    else:
+        job.title = str(meta.get("title") or tr("文字稿"))
+    job.save()
+
+    job.update(20, tr("正在重新对齐字幕"))
+    words_path = source_dir / "words.json"
+    srt_path = source_dir / "subtitles.srt"
+    old_words: list[dict] = []
+    if words_path.is_file():
+        try:
+            loaded = json.loads(words_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                old_words = loaded
+        except (OSError, ValueError):
+            old_words = []
+    if not old_words and srt_path.is_file():
+        old_words = _words_from_srt(srt_path.read_text(encoding="utf-8"))
+    if not old_words:
+        raise JobFailed(tr("找不到原始字幕时间信息"))
+
+    new_words, forced_breaks = _retime_words(old_words, clean_text, duration=duration)
+    if not new_words:
+        raise JobFailed(tr("请输入修改后的文字"))
+
+    limit = 24 if (_HANZI.search(clean_text) or _KANA.search(clean_text)) else 60
+    cues = _build_srt_from_words(new_words, limit, forced_breaks=forced_breaks, total_duration=duration)
+    job.dir.mkdir(parents=True, exist_ok=True)
+    (job.dir / "transcript.txt").write_text(clean_text + "\n", encoding="utf-8")
+    (job.dir / "subtitles.srt").write_text(_format_srt(cues), encoding="utf-8")
+    (job.dir / "words.json").write_text(json.dumps(new_words, ensure_ascii=False), encoding="utf-8")
+    return {
+        "text": "transcript.txt",
+        "srt": "subtitles.srt",
+        "duration": duration or (new_words[-1]["e"] if new_words else 0.0),
+        "preview": clean_text[:2000],
+        "model": orig_result.get("model", ""),
+        "precise": bool(orig_result.get("precise", False)),
+    }
+
+
+def _source_title(ref, source: Path, source_name: str | None) -> str:
+    if isinstance(ref, dict) and ref.get("library"):
+        meta = config.LIBRARY_DIR / str(ref["library"]) / "job.json"
+        try:
+            title = json.loads(meta.read_text(encoding="utf-8")).get("title")
+            if title:
+                return str(title)[:20]
+        except (OSError, ValueError):
+            pass
+    return (Path(source_name or source.name).stem or tr("音频"))[:20]
+
+
+def _parse_has_video(ffmpeg_stderr: str) -> bool:
+    """True when ffmpeg -i reports a real video stream (ignoring cover art / attached pics)."""
+    for line in ffmpeg_stderr.splitlines():
+        if _VIDEO_STREAM.search(line) and "attached pic" not in line.lower():
+            return True
+    return False
+
+
+async def _has_video_stream(path: Path) -> bool:
+    proc = await asyncio.create_subprocess_exec(
+        config.FFMPEG, "-hide_banner", "-i", str(path),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, **procs.spawn_kwargs())
+    _, err = await proc.communicate()
+    return _parse_has_video(err.decode(errors="replace"))
+
+
+async def _tick(job: Job, expected: float, start: float, stop: asyncio.Event, lo: float, hi: float, labels):
+    while not stop.is_set():
+        frac = min(1.0, (time.time() - start) / expected)
+        label = labels[min(len(labels) - 1, int(frac * len(labels)))]
+        job.update(lo + (hi - lo) * frac * 0.97, tr(label))
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=1.0)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def clean(job: Job) -> dict:
+    model = catalog.model_path("music.stems")
+    if model is None:
+        raise JobFailed(tr("去配乐模型未安装，请在设置里下载"))
+
+    p = job.params
+    ref = p.get("source")
+    source = uploads.resolve(ref)
+    job.set_title("去配乐 · {name}", name=_source_title(ref, source, p.get("sourceName")))
+    job.save()
+
+    mix = job.dir / "mix.wav"
+    stems_dir = job.dir / "stems"
+    voice_wav = job.dir / "voice.wav"
+    voice_m4a = job.dir / "voice.m4a"
+    bg_wav = job.dir / "background.wav"
+    voice_mp4 = job.dir / "voice.mp4"
+
+    try:
+        job.update(3, tr("正在读取音频"))
+        has_video = await _has_video_stream(source)
+        try:
+            await job.run([
+                config.FFMPEG, "-y", "-v", "error", "-i", source, "-vn",
+                "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", mix,
+            ], log_name="ffmpeg.log")
+        except RuntimeError:
+            raise JobFailed(tr("没有检测到有效的音频"))
+
+        if not mix.exists():
+            raise JobFailed(tr("没有检测到有效的音频"))
+        try:
+            with wave.open(str(mix)) as w:
+                duration = w.getnframes() / w.getframerate() if w.getframerate() else 0.0
+        except (wave.Error, OSError):
+            duration = 0.0
+        if duration < 0.3:
+            raise JobFailed(tr("没有检测到有效的音频"))
+
+        expected = max(5.0, duration * (16.0 / 45.0))
+        cmd = _cli("--task", "sep", "--family", "htdemucs", "--model", model, "--audio", mix, "--out-dir", stems_dir)
+        stop = asyncio.Event()
+        ticker = asyncio.create_task(_tick(job, expected, time.time(), stop, 10, 82,
+                                           ["正在加载人声分离模型", "正在分离人声与背景音", "正在输出音频"]))
+        try:
+            await job.run(cmd, cwd=config.AUDIOCPP_ROOT, log_name="clean.log")
+        finally:
+            stop.set()
+            await ticker
+
+        for stem_name in ("vocals", "drums", "bass", "other"):
+            if not (stems_dir / f"{stem_name}.wav").exists():
+                raise JobFailed(tr("去配乐完成，但没有找到音轨文件"))
+
+        (stems_dir / "vocals.wav").replace(voice_wav)
+
+        job.update(85, tr("正在合成背景音"))
+        await job.run([
+            config.FFMPEG, "-y", "-v", "error",
+            "-i", stems_dir / "drums.wav",
+            "-i", stems_dir / "bass.wav",
+            "-i", stems_dir / "other.wav",
+            "-filter_complex", "amix=inputs=3:duration=longest:normalize=0,alimiter=limit=0.891:level=false",
+            "-c:a", "pcm_s16le", bg_wav,
+        ], log_name="ffmpeg.log")
+        if not bg_wav.exists():
+            raise JobFailed(tr("去配乐完成，但没有找到音轨文件"))
+
+        job.update(89, tr("正在完成音频文件"))
+        await media.finish_audio(job, voice_wav, voice_m4a)
+
+        video_out: str | None = None
+        if has_video:
+            job.update(93, tr("正在合成视频"))
+            try:
+                await job.run([
+                    config.FFMPEG, "-y", "-v", "error", "-i", source, "-i", voice_wav,
+                    "-map", "0:V:0", "-map", "1:a:0",
+                    "-c:v", "copy",
+                    "-af", "alimiter=limit=0.891:level=false", "-c:a", "aac", "-b:a", "192k",
+                    "-movflags", "+faststart", voice_mp4,
+                ], log_name="ffmpeg.log")
+            except RuntimeError:
+                await job.run([
+                    config.FFMPEG, "-y", "-v", "error", "-i", source, "-i", voice_wav,
+                    "-map", "0:V:0", "-map", "1:a:0",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+                    "-af", "alimiter=limit=0.891:level=false", "-c:a", "aac", "-b:a", "192k",
+                    "-movflags", "+faststart", voice_mp4,
+                ], log_name="ffmpeg.log")
+            if voice_mp4.exists():
+                video_out = "voice.mp4"
+    finally:
+        mix.unlink(missing_ok=True)
+        shutil.rmtree(stems_dir, ignore_errors=True)
+
+    final_dur = await media.probe_duration(voice_m4a) or duration
+    return {
+        "audio": "voice.m4a",
+        "wav": "voice.wav",
+        "background": "background.wav",
+        "video": video_out,
+        "duration": final_dur,
+    }
 
 
 def _kokoro_text(text: str) -> str:
@@ -197,24 +1109,42 @@ async def synthesize(job: Job) -> dict:
     if len(text) > 5000:
         raise JobFailed(tr("一次最多朗读 5000 字，请分段生成"))
     voice = p.get("voice") or {}
+    preset = voice.get("preset")
+    req_lang = str(p.get("language") or "").strip().lower()
+    lang = req_lang if req_lang in TTS_LANGUAGES else ""
+    is_zh_preset = preset in KOKORO_VOICES
+    is_fr_preset = preset in FRENCH_VOICES
+
+    # Chinese preset voices produce severe word errors on French; block early with a clear hint.
+    if lang == "fr" and is_zh_preset:
+        raise JobFailed(tr("中文音色暂不支持朗读法语，请改选法语音色或使用自己的录音"))
+
     job.set_title("配音 · {text}", text=text[:14])
     job.save()
     wav = job.dir / "speech.wav"
     has_latin = bool(re.search(r"[A-Za-z]{2,}", text))
 
-    # Kokoro reads preset voices fastest but skips Latin words; Qwen3-TTS is chosen
-    # explicitly (model picker), for cloned voices, or when the text contains English.
-    if voice.get("preset") in KOKORO_VOICES and not has_latin and p.get("model") != "speech.tts":
+    # Kokoro reads Chinese preset voices fastest but skips Latin words; Qwen3-TTS handles
+    # French presets, cloned voices, explicit non-Chinese languages, and mixed Latin text.
+    if is_zh_preset and lang in ("", "zh") and not has_latin and p.get("model") != "speech.tts":
         job.update(20, tr("正在朗读"))
-        await _kokoro(job, text, voice["preset"], wav)
+        await _kokoro(job, text, preset, wav)
         engine = "kokoro"
+        result_lang = lang or "zh"
     else:
         model = catalog.model_path("speech.tts")
         if model is None:
             raise JobFailed(tr("配音模型未安装，请在设置里下载"))
-        if voice.get("preset") in KOKORO_VOICES:
+        if is_fr_preset:
+            ref = config.ASSETS_DIR / "voices" / f"{preset}.wav"
+            if not ref.exists():
+                raise JobFailed(tr("法语参考音频文件缺失"))
+            _, ref_text = FRENCH_VOICES[preset]
+            tts_lang = lang or "fr"
+        elif is_zh_preset:
             job.update(8, tr("正在准备音色"))
-            ref, ref_text = await _preset_reference(job, voice["preset"])
+            ref, ref_text = await _preset_reference(job, preset)
+            tts_lang = lang
         else:
             ref = job.dir / "voice-ref.wav"
             job.update(5, tr("正在分析参考声音"))
@@ -226,11 +1156,15 @@ async def synthesize(job: Job) -> dict:
                               log_name="ffmpeg.log")
                 Path(str(ref) + ".cut.wav").replace(ref)
             ref_text = await _reference_text(job, ref)
+            tts_lang = lang
         job.update(20, tr("正在朗读"))
-        await job.run(_cli("--task", "tts", "--family", "qwen3_tts", "--model", model, "--voice-ref", ref,
-                           "--reference-text", ref_text, "--text", text, "--out", wav),
-                      cwd=config.AUDIOCPP_ROOT, log_name="tts.log")
+        cmd = ["--task", "tts", "--family", "qwen3_tts", "--model", model, "--voice-ref", ref,
+               "--reference-text", ref_text, "--text", _speakable(text, tts_lang), "--out", wav]
+        if tts_lang:
+            cmd += ["--language", TTS_LANGUAGES[tts_lang]]
+        await job.run(_cli(*cmd), cwd=config.AUDIOCPP_ROOT, log_name="tts.log")
         engine = "qwen3_tts"
+        result_lang = tts_lang
 
     if not wav.exists():
         raise JobFailed(tr("生成完成，但没有找到音频"))
@@ -238,7 +1172,7 @@ async def synthesize(job: Job) -> dict:
     m4a = job.dir / "speech.m4a"
     await media.finish_audio(job, wav, m4a)
     return {"audio": "speech.m4a", "wav": "speech.wav", "duration": await media.probe_duration(m4a),
-            "text": text, "engine": engine}
+            "text": text, "engine": engine, "language": result_lang}
 
 
 async def _reference_text(job: Job, ref: Path) -> str:

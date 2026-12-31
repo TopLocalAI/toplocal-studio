@@ -120,6 +120,8 @@ async def delete_model(request):
         downloads.remove(model_id)
     except KeyError:
         raise web.HTTPNotFound(reason=tr("模型不存在"))
+    except downloads.DownloadError as exc:
+        return web.json_response({"error": str(exc)}, status=409)
     DOWNLOADS.downloads.pop(model_id, None)
     return web.json_response({"ok": True})
 
@@ -129,12 +131,18 @@ async def get_settings(_):
 
 
 async def put_settings(request):
-    settings.update(await request.json())
+    body = await request.json()
+    if "modelsDir" in body and (any(j.status in jobs.ACTIVE for j in MANAGER.jobs.values()) or DOWNLOADS.active()):
+        return web.json_response({"error": tr("有任务或下载正在进行，请完成后再更改模型位置")}, status=409)
+    try:
+        settings.update(body)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
     return web.json_response(settings.public())
 
 
 async def voices(_):
-    return web.json_response({"voices": [{"id": k, "name": tr(v)} for k, v in speech.KOKORO_VOICES.items()]})
+    return web.json_response({"voices": speech.voices()})
 
 
 async def create_job(request: web.Request):
@@ -170,9 +178,9 @@ async def error_report(_):
         return web.json_response({"report": ""})
     job = max(failed, key=lambda j: j.finished or 0)
     info = system.info()
-    params = {k: v for k, v in job.params.items() if k not in ("text", "source", "voice")}
+    params = {k: v for k, v in job.params.items() if k not in ("text", "arrangement", "lyrics", "source", "sourceName", "voice")}
     lines = [f"TopLocal Studio {__version__} · {info.get('os', '')} · {info.get('chip', '')} · {info.get('memoryGb', '')} GB",
-             f"job: {job.module}/{job.task} {params}", f"error: {job.error}"]
+             f"job: {job.module}/{job.task} {params}", f"error: {job.error}", f"stages: {job.stages}"]
     for log in sorted(job.dir.glob("*.log*")) if job.dir.exists() else []:
         tail = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-60:]
         if tail:
@@ -251,11 +259,9 @@ async def upload(request: web.Request):
     info = {"id": upload_id, "kind": kind, "name": field.filename, "file": path.name, "size": size}
     if kind == "image":
         try:
-            from PIL import Image
-            with Image.open(path) as im:
-                im.verify()
-            with Image.open(path) as im:
-                info["width"], info["height"] = im.size
+            # Phone photos: turn them upright once here, so every later step and the webview agree.
+            path, info["width"], info["height"] = await asyncio.to_thread(uploads.normalize_image, path)
+            info["file"] = path.name
         except Exception:
             path.unlink(missing_ok=True)
             return web.json_response({"error": tr("图片文件已损坏或无法识别")}, status=400)
@@ -306,10 +312,14 @@ def create_app() -> web.Application:
     MANAGER = jobs.JobManager()
     MANAGER.register("music", "generate", music.generate)
     MANAGER.register("music", "export-video", music.export_video)
+    MANAGER.register("music", "stems", music.stems)
+    MANAGER.register("music", "repaint", music.repaint)
     MANAGER.register("image", "generate", image.generate)
     MANAGER.register("image", "edit", image.edit)
     MANAGER.register("speech", "transcribe", speech.transcribe)
     MANAGER.register("speech", "synthesize", speech.synthesize)
+    MANAGER.register("speech", "clean", speech.clean)
+    MANAGER.register("speech", "retime", speech.retime)
     MANAGER.register("video", "generate", video.generate)
     MANAGER.register("shared", "enhance", llm.enhance)
 

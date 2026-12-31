@@ -50,13 +50,18 @@ MODELS = [
         "licenseUrl": "https://creativecommons.org/licenses/by-nc/4.0/",
         "licenseNote": "YuE2 采用 CC BY-NC 4.0：仅限非商业用途，生成的歌曲请勿用于商业目的。",
     },
+    {"id": "music.stems", "short": "HTDemucs", "sources": [{"repo": "audio-cpp/audio.cpp-gguf", "sub": "HTDemucs-GGUF", "include": r"q8_0\.gguf$", "dest": "music/htdemucs"}], "module": "music", "name": "HTDemucs（分轨）", "engine": "audio.cpp",
+     "files": ["music/htdemucs/htdemucs-q8_0.gguf"], "sizeBytes": 61_940_768, "license": "MIT"},
     {"id": "speech.asr", "short": "Qwen3-ASR 0.6B", "sources": [{"repo": "audio-cpp/audio.cpp-gguf", "sub": "Qwen3-ASR-0.6B-GGUF", "include": r"q8_0\.gguf$", "dest": "audio/Qwen3-ASR-0.6B-GGUF"}], "module": "speech", "name": "Qwen3-ASR 0.6B", "engine": "audio.cpp",
      "files": ["audio/Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf"], "sizeBytes": int(1.2 * GB), "license": "Apache-2.0"},
     {"id": "speech.asr-hq", "short": "Qwen3-ASR 1.7B", "sources": [{"repo": "audio-cpp/audio.cpp-gguf", "sub": "Qwen3-ASR-1.7B-GGUF", "include": r"q8_0\.gguf$", "dest": "audio/Qwen3-ASR-1.7B-GGUF"}], "module": "speech", "name": "Qwen3-ASR 1.7B", "engine": "audio.cpp",
      "files": ["audio/Qwen3-ASR-1.7B-GGUF/qwen3-asr-1.7b-q8_0.gguf"], "sizeBytes": int(2.5 * GB), "license": "Apache-2.0"},
     {"id": "speech.asr-fast", "short": "SenseVoice", "sources": [{"repo": "FunAudioLLM/SenseVoiceSmall-GGUF-audiocpp", "include": r"\.gguf$", "dest": "audio/sensevoice-small"}], "module": "speech", "name": "SenseVoice Small（极速识别）", "engine": "audio.cpp",
      "files": ["audio/sensevoice-small/sensevoice-small-q8-audiocpp-v1.gguf"], "sizeBytes": int(0.25 * GB),
-     "license": "FunASR Model License"},
+     "license": "FunASR Model License", "licenseUrl": "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE",
+     "licenseNote": "FunASR 模型许可证：可以自由使用，使用和分享时须注明来源与作者，并保留模型名称。"},
+    {"id": "speech.aligner", "short": "Qwen3 Aligner", "sources": [{"repo": "audio-cpp/audio.cpp-gguf", "sub": "Qwen3-ForcedAligner-0.6B-GGUF", "include": r"^qwen3-forced-aligner-0\.6b-q8_0\.gguf$", "dest": "audio/Qwen3-ForcedAligner-0.6B-GGUF"}], "module": "speech", "name": "Qwen3-ForcedAligner（字幕精确对齐）", "engine": "audio.cpp",
+     "files": ["audio/Qwen3-ForcedAligner-0.6B-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf"], "sizeBytes": 1_142_622_368, "license": "Apache-2.0"},
     {"id": "speech.tts-fast", "short": "Kokoro", "sources": [{"repo": "audio-cpp/audio.cpp-gguf", "sub": "Kokoro-82M-GGUF", "include": r"q8_0\.gguf$", "dest": "audio/Kokoro-82M-GGUF"}], "module": "speech", "name": "Kokoro 82M（快速配音）", "engine": "audio.cpp",
      "files": ["audio/Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf"], "sizeBytes": int(0.2 * GB), "license": "Apache-2.0"},
     {"id": "speech.tts", "short": "Qwen3-TTS", "sources": [{"repo": "audio-cpp/audio.cpp-gguf", "sub": "Qwen3-TTS-12Hz-0.6B-Base-GGUF", "include": r"q8_0\.gguf$", "dest": "audio/Qwen3-TTS-12Hz-0.6B-Base-GGUF"}], "module": "speech", "name": "Qwen3-TTS 0.6B", "engine": "audio.cpp",
@@ -141,13 +146,40 @@ SDCPP_MODELS = [
 
 MODELS += [*(MLX_MODELS if config.DIFFUSION_ENGINE == "mlx" else SDCPP_MODELS), QWEN21]
 
+# Qwen-Image-Edit-2511 with the 4-step Lightning LoRA, also on stable-diffusion.cpp everywhere. In a
+# 20-image comparison it kept the person recognizable better than klein 9B every time (ArcFace 0.77 vs 0.63).
+QWEN_EDIT = {
+    "id": "image.qwenedit", "short": "Qwen Edit 2511", "module": "image", "name": "Qwen-Image-Edit 2511",
+    "engine": "stable-diffusion.cpp",
+    "sources": [{"repo": "unsloth/Qwen-Image-Edit-2511-GGUF", "include": r"^qwen-image-edit-2511-Q4_K_M\.gguf$", "dest": "image/qwen-edit-2511"},
+                {"repo": "mradermacher/Qwen2.5-VL-7B-Instruct-GGUF", "include": r"^Qwen2\.5-VL-7B-Instruct\.(Q4_K_M|mmproj-Q8_0)\.gguf$", "dest": "image/qwen-edit-2511"},
+                {"repo": "Comfy-Org/Qwen-Image_ComfyUI", "sub": "split_files/vae", "include": r"^qwen_image_vae\.safetensors$", "dest": "image/qwen-edit-2511"},
+                {"repo": "lightx2v/Qwen-Image-Edit-2511-Lightning", "include": r"^Qwen-Image-Edit-2511-Lightning-4steps-V1\.0-bf16\.safetensors$", "dest": "image/qwen-edit-2511"}],
+    "parts": {"diffusion": "image/qwen-edit-2511/qwen-image-edit-2511-Q4_K_M.gguf",
+              "llm": "image/qwen-edit-2511/Qwen2.5-VL-7B-Instruct.Q4_K_M.gguf",
+              "vision": "image/qwen-edit-2511/Qwen2.5-VL-7B-Instruct.mmproj-Q8_0.gguf",
+              "vae": "image/qwen-edit-2511/qwen_image_vae.safetensors",
+              "lora": "image/qwen-edit-2511/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"},
+    "sizeBytes": int(18.1 * GB), "license": "Apache-2.0",
+}
+MODELS.append(QWEN_EDIT)
+
+# What each license allows commercially, shown next to the model. "limited" means allowed with
+# conditions stated in licenseNote.
+COMMERCIAL = {
+    "llm.writer": "yes", "music.ace": "yes", "music.yue2": "no", "music.stems": "yes",
+    "speech.asr": "yes", "speech.asr-hq": "yes", "speech.asr-fast": "limited", "speech.aligner": "yes", "speech.tts-fast": "yes", "speech.tts": "yes",
+    "image.zimage": "yes", "image.klein4b": "yes", "image.klein9b": "no", "image.qwen21": "no", "image.qwenedit": "yes",
+    "video.ltx25": "limited",
+}
+
 # Features the UI offers. `minTier` is the memory class that can run them (see system.tier).
 FEATURES = [
     {"id": "music.standard", "module": "music", "name": "写歌 · 标准", "models": ["music.ace"], "minTier": "16"},
     {"id": "music.chinese", "module": "music", "name": "写歌 · 中文精唱", "models": ["music.yue2"], "minTier": "16"},
     {"id": "music.writer", "module": "music", "name": "一句话写词", "models": ["llm.writer"], "minTier": "16"},
     {"id": "image.create", "module": "image", "name": "文字生成图片", "models": ["image.zimage"], "minTier": "16"},
-    {"id": "image.edit", "module": "image", "name": "图片编辑", "models": ["image.klein9b"], "minTier": "32"},
+    {"id": "image.edit", "module": "image", "name": "图片编辑", "models": ["image.klein9b"], "anyOf": ["image.qwenedit", "image.klein9b", "image.klein4b"], "minTier": "32"},
     {"id": "video.create", "module": "video", "name": "文字 / 图片生成视频", "models": ["video.ltx25"], "minTier": "32"},
     {"id": "speech.transcribe", "module": "speech", "name": "语音转文字", "models": ["speech.asr"], "minTier": "16"},
     {"id": "speech.synthesize", "module": "speech", "name": "文字转语音 / 声音克隆",
@@ -167,6 +199,7 @@ TASKS = {
         {"model": "image.qwen21", "strength": "画质最高，光影和细节最真实，书法字最好（较慢，仅限非商用）", "speed": "约 2 分钟", "minTier": "32"},
     ],
     "image.edit": [
+        {"model": "image.qwenedit", "strength": "换场景、换衣服时人物最像本人，适合保持角色一致", "speed": "独立显卡约 1 分钟", "minTier": "32"},
         {"model": "image.klein9b", "strength": "改图最准，原图细节保留最好", "speed": "约 40 秒", "minTier": "32"},
         {"model": "image.klein4b", "strength": "速度快，16 GB 电脑也能用", "speed": "约 20 秒"},
     ],
@@ -174,8 +207,11 @@ TASKS = {
         {"model": "video.ltx25", "strength": "文字或图片生成带声音的短视频，画面稳定", "speed": "5 秒视频约 2 分钟", "minTier": "32"},
     ],
     "music.generate": [
-        {"model": "music.ace", "strength": "速度快、风格多，可以设定时长，中英文都能唱", "speed": "1 分钟歌曲约 40 秒"},
+        {"model": "music.ace", "strength": "速度快、风格多，可以设定时长，中文、英文、法文都能唱", "speed": "1 分钟歌曲约 40 秒"},
         {"model": "music.yue2", "strength": "中文咬字最准，时长跟随歌词（仅限非商用）", "speed": "约 1 分钟"},
+    ],
+    "music.stems": [
+        {"model": "music.stems", "strength": "把歌曲分成人声、鼓、贝斯和其他乐器", "speed": "1 分钟歌曲约 20 秒"},
     ],
     "speech.transcribe": [
         {"model": "speech.asr", "strength": "准确又快，支持普通话、英语等多种语言", "speed": "1 小时录音约 3 分钟"},
@@ -184,9 +220,15 @@ TASKS = {
     ],
     "speech.synthesize": [
         {"model": "speech.tts-fast", "strength": "速度最快，中文预设音色；遇到英文自动换用 Qwen3-TTS", "speed": "几秒"},
-        {"model": "speech.tts", "strength": "更自然，支持中英混读和声音克隆", "speed": "十几秒"},
+        {"model": "speech.tts", "strength": "更自然，支持法语、中英混读和声音克隆", "speed": "十几秒"},
     ],
 }
+
+
+if config.DIFFUSION_ENGINE == "mlx":
+    # Qwen Edit has no fast path on the Mac: one picture took 20 minutes on an M2 with 24 GB, so
+    # klein stays the recommended editor there.
+    TASKS["image.edit"].append(TASKS["image.edit"].pop(0) | {"speed": "Mac 上较慢：M2 约 20 分钟，芯片越强越快"})
 
 
 def task_model(task: str, requested, mem_gb: float):
@@ -266,7 +308,7 @@ def _localized(item: dict) -> dict:
 def models_status() -> list[dict]:
     return [
         _localized({k: v for k, v in m.items() if k not in ("files", "choices", "sources", "parts")})
-        | {"installed": installed(m["id"])}
+        | {"installed": installed(m["id"]), "commercial": COMMERCIAL.get(m["id"])}
         for m in MODELS
     ]
 
@@ -276,6 +318,6 @@ def features_status(mem_gb: float) -> list[dict]:
     out = []
     for f in FEATURES:
         supported = machine >= _TIER_ORDER[f["minTier"]]
-        ready = supported and all(installed(m) for m in f["models"])
-        out.append(_localized(f) | {"supported": supported, "ready": ready})
+        ready = supported and (any(map(installed, f["anyOf"])) if "anyOf" in f else all(map(installed, f["models"])))
+        out.append(_localized({k: v for k, v in f.items() if k != "anyOf"}) | {"supported": supported, "ready": ready})
     return out

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowClockwise, CheckCircle, GithubLogo, Globe, Key, Laptop, Moon, Sun } from "@phosphor-icons/react";
+import { ArrowClockwise, CheckCircle, GithubLogo, Globe, Key, Laptop, Moon, Sun, WarningCircle } from "@phosphor-icons/react";
 import logo from "../assets/logo.svg";
 import { api, openExternal } from "../api";
 import { LANGUAGES, t } from "../i18n";
 import { MODULES, TIER_NEED } from "../data";
 import { formatBytes, isDownloading, useModels } from "../hooks/useModels";
+import "../styles/settings.css";
 
 const MODULE_LABEL = { ...Object.fromEntries(MODULES.map((m) => [m.id, m.label])), shared: "通用" };
 const REPO_URL = "https://github.com/TopLocalAI/toplocal-studio";
@@ -39,7 +40,8 @@ function DeviceCard({ system, features, models }) {
         <div className="device-title">
           <strong>{system.chip}</strong>
           <span>
-            {system.os} {system.osVersion} · {t("{memory} GB 内存", { memory: system.memoryGb })} ·{" "}
+            {system.os} {system.osVersion} · {t("{memory} GB 内存", { memory: system.memoryGb })}
+            {system.vramGb != null && system.vramGb > 0 ? ` · ${t("{vram} GB 显存", { vram: system.vramGb })}` : ""} ·{" "}
             {system.backend === "metal" ? t("Apple Metal 加速") : t("{backend} 加速", { backend: system.backend.toUpperCase() })}
           </span>
         </div>
@@ -49,7 +51,7 @@ function DeviceCard({ system, features, models }) {
         <div className="meter">
           <div className="meter-label">
             <span>{t("内存")}</span>
-            <strong>{system.memoryGb} GB</strong>
+            <strong>{t("{n} GB", { n: system.memoryGb })}</strong>
           </div>
           <div className="meter-steps" aria-hidden="true">
             {[16, 24, 48].map((gb) => (
@@ -110,11 +112,21 @@ export function SettingsPage({ system, theme, onThemeChange, language, serviceLa
   }, [focus]);
   const [prefs, setPrefs] = useState(null);
   const [token, setToken] = useState("");
+  const [modelsDirInput, setModelsDirInput] = useState("");
+  const [modelsDirSaving, setModelsDirSaving] = useState(false);
+  const [modelsDirError, setModelsDirError] = useState("");
+  const [modelsDirSaved, setModelsDirSaved] = useState(false);
   const [confirming, setConfirming] = useState(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    api.settings().then(setPrefs).catch(() => setPrefs(null));
+    api
+      .settings()
+      .then((data) => {
+        setPrefs(data);
+        setModelsDirInput(data.modelsDir || "");
+      })
+      .catch(() => setPrefs(null));
   }, []);
 
   const savePrefs = async (values) => {
@@ -124,6 +136,34 @@ export function SettingsPage({ system, theme, onThemeChange, language, serviceLa
     } catch (e) {
       setError(e.message);
     }
+  };
+
+  const saveModelsDir = async (dir) => {
+    setModelsDirError("");
+    setModelsDirSaved(false);
+    setModelsDirSaving(true);
+    try {
+      const next = await api.saveSettings({ modelsDir: dir });
+      setPrefs(next);
+      setModelsDirInput(next.modelsDir || "");
+      setModelsDirSaved(true);
+      await Promise.all([refresh(), onRefresh?.()]);
+    } catch (e) {
+      setModelsDirError(e.message);
+    } finally {
+      setModelsDirSaving(false);
+    }
+  };
+
+  const handleRefreshAll = async () => {
+    await onRefresh?.();
+    api
+      .settings()
+      .then((data) => {
+        setPrefs(data);
+        setModelsDirInput(data.modelsDir || "");
+      })
+      .catch(() => {});
   };
 
   const act = async (fn) => {
@@ -141,7 +181,7 @@ export function SettingsPage({ system, theme, onThemeChange, language, serviceLa
     <section className="settings-page">
       <header className="page-header">
         <h1>{t("设置")}</h1>
-        <button type="button" className="button button-secondary" onClick={onRefresh}>
+        <button type="button" className="button button-secondary" onClick={handleRefreshAll}>
           <ArrowClockwise size={17} /> {t("重新检测")}
         </button>
       </header>
@@ -149,7 +189,7 @@ export function SettingsPage({ system, theme, onThemeChange, language, serviceLa
       <div className="settings-section settings-general">
         <div className="general-item">
           <h2>{t("语言")}</h2>
-          <div className="segmented segmented-inline" role="radiogroup" aria-label={t("语言")}>
+          <div className="segmented segmented-inline segmented-languages" role="radiogroup" aria-label={t("语言")}>
             {LANGUAGES.map((l) => (
               <button key={l.id} type="button" role="radio" aria-checked={language === l.id} className={language === l.id ? "is-active" : ""} onClick={() => onLanguageChange(l.id)}>
                 {l.label}
@@ -183,6 +223,84 @@ export function SettingsPage({ system, theme, onThemeChange, language, serviceLa
         <h2>{t("模型下载")}</h2>
         {prefs ? (
           <div className="download-prefs">
+            <div className="models-dir-box">
+              <label htmlFor="models-dir-input" className="models-dir-label">
+                {t("模型存放位置")}
+                {modelsDirSaved ? <em className="models-dir-saved"> · {t("已保存")}</em> : null}
+              </label>
+              {prefs.modelsDirReady === false ? (
+                <div className="models-dir-alert" role="alert">
+                  <WarningCircle size={18} weight="fill" />
+                  <span>{t("磁盘或网络盘未连接：当前模型存放位置不可用。请重新连接后点击“重新检测”，或恢复默认位置。")}</span>
+                </div>
+              ) : null}
+              {prefs.modelsDir ? (
+                <div className="models-dir-meta">
+                  <span>{t("当前路径")}</span>
+                  <code className="models-dir-path">{prefs.modelsDir}</code>
+                  {prefs.modelsDirReady === false ? (
+                    <span className="models-dir-space is-warn">{t("目录未连接")}</span>
+                  ) : (prefs.diskFreeGb ?? system?.diskFreeGb) != null ? (
+                    <span className="models-dir-space">
+                      {t("可用空间 {size} GB", { size: Math.round(prefs.diskFreeGb ?? system.diskFreeGb) })}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+              <div className="models-dir-row">
+                <input
+                  id="models-dir-input"
+                  type="text"
+                  value={modelsDirInput}
+                  placeholder={prefs.defaultModelsDir || t("输入新的绝对路径")}
+                  onChange={(e) => {
+                    setModelsDirInput(e.target.value);
+                    setModelsDirError("");
+                    setModelsDirSaved(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !modelsDirSaving && modelsDirInput.trim()) {
+                      saveModelsDir(modelsDirInput.trim());
+                    }
+                  }}
+                  autoComplete="off"
+                />
+                <div className="models-dir-actions">
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    disabled={
+                      modelsDirSaving ||
+                      !modelsDirInput.trim() ||
+                      (modelsDirInput.trim() === prefs.modelsDir && prefs.modelsDirReady !== false)
+                    }
+                    onClick={() => saveModelsDir(modelsDirInput.trim())}
+                  >
+                    {modelsDirSaving ? t("正在保存…") : t("保存")}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    disabled={
+                      modelsDirSaving ||
+                      (Boolean(prefs.defaultModelsDir) &&
+                        prefs.modelsDir === prefs.defaultModelsDir &&
+                        prefs.modelsDirReady !== false)
+                    }
+                    onClick={() => saveModelsDir("")}
+                  >
+                    {t("恢复默认")}
+                  </button>
+                </div>
+              </div>
+              {modelsDirError ? <p className="form-error">{modelsDirError}</p> : null}
+              <p className="models-dir-help">
+                {t("不会自动移动已下载的模型；可把原文件夹里的内容复制到新位置。")}
+                {prefs.defaultModelsDir && prefs.modelsDir && prefs.modelsDir !== prefs.defaultModelsDir
+                  ? ` ${t("默认位置：{path}", { path: prefs.defaultModelsDir })}`
+                  : ""}
+              </p>
+            </div>
             <label>
               <span>{t("下载来源")}</span>
               <div className="segmented segmented-inline" role="radiogroup">

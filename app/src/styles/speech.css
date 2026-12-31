@@ -1,0 +1,296 @@
+/* Speech extensions: 3-tab switch, precise alignment toggle, TranscriptEditor, CleanPanel.
+ * Uses theme.css variables only so light and dark themes stay consistent. */
+
+/* ---- 3-tab mode switch in narrow composer panel ---- */
+.speech-page .mode-switch-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.speech-page .mode-switch-3 .mode-item {
+  min-width: 0;
+  padding: 0 5px;
+  gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.speech-page .mode-switch-3 .mode-item svg {
+  flex: none;
+}
+
+.speech-page .mode-switch-3 .mode-item span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- Precise alignment toggle ---- */
+.speech-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.speech-toggle:hover:not(.is-disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.speech-toggle.is-disabled {
+  opacity: 0.65;
+  cursor: default;
+  background: var(--panel-muted);
+}
+
+.speech-toggle input[type="checkbox"] {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  accent-color: var(--text);
+  cursor: inherit;
+}
+
+.speech-toggle span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.speech-toggle strong {
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1.35;
+}
+
+.speech-toggle small {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+/* ---- Clean mode intro & empty stage ---- */
+.clean-intro {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-muted);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.clean-empty {
+  margin: auto;
+  max-width: 420px;
+  padding: 32px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.clean-empty svg {
+  color: var(--text-soft);
+}
+
+.clean-empty h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.clean-empty p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.clean-empty small {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+/* ---- TranscriptEditor ---- */
+.transcript-editor {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.transcript-editor-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.transcript-editor-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.transcript-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.speech-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9999px;
+  background: var(--panel-muted);
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 560;
+}
+
+.speech-badge.is-dirty {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.transcript-textarea {
+  flex: 1 1 auto;
+  min-height: 220px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 14.5px;
+  line-height: 1.8;
+  resize: none;
+}
+
+.transcript-textarea:focus {
+  outline: none;
+  border-color: var(--text);
+  background: var(--surface);
+}
+
+.transcript-editor-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.transcript-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.transcript-editor-downloads {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ---- CleanPanel ---- */
+.clean-panel {
+  padding: 24px 28px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.clean-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.clean-panel-head strong {
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.clean-panel-head span {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clean-track-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--panel);
+}
+
+.clean-track-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.clean-track-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 13.5px;
+}
+
+.clean-track-downloads {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.clean-dl-btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.clean-track-card audio {
+  width: 100%;
+}
+
+.clean-video {
+  width: 100%;
+  max-height: 360px;
+  border-radius: 8px;
+  background: #05070c;
+  display: block;
+}

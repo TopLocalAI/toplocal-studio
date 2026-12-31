@@ -21,15 +21,15 @@
 
 ![一句话画图，一句话改图](https://cdn.sci-draw.com/toplocal-studio/readme/zh/image-edit.jpg)
 
-**🎬 [视频](https://localaivideo.com/)**：一句话或一张图，生成带声音的短视频。
+**🎬 [视频](https://localaivideo.com/)**：一句话或一张图，生成带声音的短视频，支持竖屏、横屏、方形和 4:5，可选镜头运动。
 
 ![让图片动起来](https://cdn.sci-draw.com/toplocal-studio/readme/zh/video.jpg)
 
-**🎵 [音乐](https://localaimusic.com/)**：一句话写一首完整的歌，作词、作曲、演唱一次完成；也可以用自己的歌词。
+**🎵 [音乐](https://localaimusic.com/)**：一句话写一首完整的歌，作词、作曲、演唱一次完成；也可以用自己的歌词。任何歌曲都能分成人声、鼓、贝斯和其他乐器。
 
 ![一句话写一首歌](https://cdn.sci-draw.com/toplocal-studio/readme/zh/music.jpg)
 
-**🎙 [语音](https://localaiaudio.com/)**：自然的中英文配音，几秒录音就能克隆声音，录音和视频一键转文字和字幕。
+**🎙 [语音](https://localaiaudio.com/)**：自然的中文、英文、法文配音，几秒录音就能克隆声音，录音和视频一键转文字和字幕。
 
 ## 为什么用它
 
@@ -37,7 +37,7 @@
 - **离线**：模型下载一次，之后断网也能创作。
 - **没有订阅和积分**：电脑能跑多少就生成多少。
 - **普通电脑就能用**：16 GB 内存的 Apple Silicon Mac，或带独立显卡的 Windows 电脑。
-- **开源模型**：Z-Image、FLUX.2 klein、LTX-2.5、ACE-Step、YuE、Kokoro、Qwen3-TTS、Qwen3-ASR，一键下载。
+- **开源模型**：Z-Image、Qwen-Image-Edit、FLUX.2 klein、LTX-2.5、ACE-Step、YuE、HTDemucs、Kokoro、Qwen3-TTS、Qwen3-ASR，一键下载。
 
 ## 获取
 

@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
-import { DownloadSimple, ImageSquare, Lock, MonitorPlay, Sparkle, TextT, Timer } from "@phosphor-icons/react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowsClockwise, CaretDown, CaretRight, DownloadSimple, ImageSquare, Lock, MonitorPlay, Sparkle, TextT, Timer, X } from "@phosphor-icons/react";
 import { api, fileUrl, saveResult } from "../api";
+import { AspectPicker } from "../components/AspectPicker";
+import { FramePreview } from "../components/FramePreview";
 import { JobOverlay } from "../components/JobOverlay";
 import { SourcePicker } from "../components/SourcePicker";
 import { ModelGate } from "../components/ModelGate";
 import { ModelPicker } from "../components/ModelPicker";
+import { PresetBar } from "../components/PresetBar";
 import { PromptBox } from "../components/PromptBox";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Welcome } from "../components/Welcome";
@@ -14,8 +17,32 @@ import { useTaskModel } from "../hooks/useTaskModel";
 import { Toast, useToast } from "../components/Toast";
 import { useJob } from "../hooks/useJob";
 import { t } from "../i18n";
+import "../styles/video.css";
 
 const SECONDS = [3, 5, 8];
+
+const BASE_ASPECTS = [
+  { id: "9:16", label: "9:16", hint: "TikTok、Reels、Shorts" },
+  { id: "16:9", label: "16:9", hint: "YouTube、电视" },
+  { id: "1:1", label: "1:1", hint: "社交平台" },
+  { id: "4:5", label: "4:5", hint: "Instagram" },
+];
+const IMAGE_ASPECTS = [{ id: "source", label: "原图", hint: "保持原图比例" }, ...BASE_ASPECTS];
+const VALID_ASPECT_IDS = new Set(IMAGE_ASPECTS.map((a) => a.id));
+
+const FITS = [
+  { id: "contain", label: "完整保留" },
+  { id: "cover", label: "铺满裁剪" },
+];
+
+const CAMERAS = [
+  { id: "fixed", label: "固定机位" },
+  { id: "subtle", label: "轻微运动" },
+  { id: "push-in", label: "缓慢推近" },
+  { id: "pull-out", label: "缓慢拉远" },
+  { id: "auto", label: "自动" },
+];
+const VALID_CAMERA_IDS = new Set(CAMERAS.map((c) => c.id));
 
 function estimate(seconds, resolution, withImage) {
   const base = 90 * (seconds / 5) * (resolution === "720p" ? 2.8 : 1);
@@ -23,10 +50,92 @@ function estimate(seconds, resolution, withImage) {
   return s < 90 ? t("约 {s} 秒", { s }) : t("约 {m} 分钟", { m: Math.round(s / 60) });
 }
 
-export function VideoPage({ active = true, features, serviceReady, system, initialSource, onSourceUsed , onModelsChanged }) {
+function ratioDiffers(aspect, sourceSize) {
+  if (aspect === "source") return false;
+  if (!sourceSize?.width || !sourceSize?.height) return true;
+  const [tw, th] = aspect.split(":").map(Number);
+  if (!tw || !th) return false;
+  const target = tw / th;
+  const src = sourceSize.width / sourceSize.height;
+  return Math.abs(src - target) / target >= 0.03;
+}
+
+function endRatioDiffers(aspect, sourceRatio, endSize) {
+  const target = aspect === "source"
+    ? sourceRatio
+    : (() => {
+        const [tw, th] = String(aspect || "").split(":").map(Number);
+        return tw > 0 && th > 0 ? tw / th : null;
+      })();
+  if (!target) return false;
+  if (!endSize?.width || !endSize?.height) return true;
+  return Math.abs(endSize.width / endSize.height - target) / target >= 0.03;
+}
+
+// Keyboard-accessible radio group helper for fit and camera selectors.
+function RadioOptions({ options, value, onChange, label, className, itemClassName }) {
+  const refs = useRef([]);
+  const activeIndex = options.findIndex((o) => o.id === value);
+
+  const move = (nextIndex) => {
+    const target = options[nextIndex];
+    if (!target) return;
+    onChange(target.id);
+    refs.current[nextIndex]?.focus();
+  };
+
+  const onKeyDown = (e, index) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      e.preventDefault();
+      move((index + 1) % options.length);
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      e.preventDefault();
+      move((index - 1 + options.length) % options.length);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      move(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      move(options.length - 1);
+    }
+  };
+
+  return (
+    <div className={className} role="radiogroup" aria-label={label}>
+      {options.map((opt, index) => {
+        const selected = opt.id === value;
+        return (
+          <button
+            key={opt.id}
+            ref={(el) => { refs.current[index] = el; }}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            tabIndex={selected || (activeIndex === -1 && index === 0) ? 0 : -1}
+            className={[itemClassName, selected ? "is-active" : ""].filter(Boolean).join(" ")}
+            onClick={() => onChange(opt.id)}
+            onKeyDown={(e) => onKeyDown(e, index)}
+          >
+            {t(opt.label)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function VideoPage({ active = true, features, serviceReady, system, initialSource, onSourceUsed, onModelsChanged }) {
   const [mode, setMode] = useState(initialSource ? "image" : "text");
   const [text, setText] = useState("");
   const [source, setSource] = useState(initialSource || null);
+  const [endSource, setEndSource] = useState(null);
+  const [endOpen, setEndOpen] = useState(false);
+  const [measuredSize, setMeasuredSize] = useState(null);
+  const [measuredEndSize, setMeasuredEndSize] = useState(null);
+  const [aspectByMode, setAspectByMode] = useState({ text: "16:9", image: "source" });
+  const [fit, setFit] = useState("contain");
+  // image: null means untouched, so it defaults to auto with an end frame and fixed without one.
+  const [cameraByMode, setCameraByMode] = useState({ text: "auto", image: null });
   const [seconds, setSeconds] = useState(5);
   const [resolution, setResolution] = useState("480p");
   const [enhance, setEnhance] = useState(true);
@@ -35,13 +144,29 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
   const [error, setError] = useState("");
   const toast = useToast();
 
+  const aspect = aspectByMode[mode];
+  const setAspect = (v) => setAspectByMode((prev) => ({ ...prev, [mode]: v }));
+  const defaultImageCamera = endSource ? "auto" : "fixed";
+  const camera = mode === "image" ? (cameraByMode.image ?? defaultImageCamera) : cameraByMode.text;
+  const setCamera = (v) => setCameraByMode((prev) => ({ ...prev, [mode]: v }));
+
   useEffect(() => {
     if (initialSource) {
       setMode("image");
       setSource(initialSource);
+      setEndSource(null);
+      setEndOpen(false);
       onSourceUsed?.();
     }
   }, [initialSource, onSourceUsed]);
+
+  useEffect(() => {
+    setMeasuredSize(null);
+  }, [source?.preview]);
+
+  useEffect(() => {
+    setMeasuredEndSize(null);
+  }, [endSource?.preview]);
 
   const feature = features.find((f) => f.id === "video.create");
   const supported = feature?.supported;
@@ -71,16 +196,25 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
     } else if (finished.status === "error") setError(finished.error || t("生成失败"));
   });
 
-  const run = async () => {
+  const run = async (overrides = {}) => {
     setError("");
+    const isImage = mode === "image";
+    const targetAspect = isImage ? aspect : aspect === "source" ? "16:9" : aspect;
+    const targetSource = isImage ? source : null;
+    const targetEnd = isImage && targetSource ? endSource : null;
     try {
       await job.submit("video", "generate", {
         text,
         seconds,
         resolution,
         enhance,
-        source: mode === "image" ? source : null,
+        aspect: targetAspect,
+        fit: isImage ? fit : "contain",
+        camera,
+        source: targetSource,
+        ...(targetEnd ? { end: targetEnd } : {}),
         model: model?.model,
+        ...overrides,
       });
     } catch (e) {
       setError(e.message);
@@ -92,6 +226,20 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
     setMode("text");
     setText(t(ex.prompt));
     setError("");
+  };
+
+  const applyPreset = (v) => {
+    if (!v || typeof v !== "object") return;
+    if (VALID_ASPECT_IDS.has(v.aspect)) {
+      const nextAspect = mode === "text" && v.aspect === "source" ? "16:9" : v.aspect;
+      setAspect(nextAspect);
+    }
+    if (v.fit === "contain" || v.fit === "cover") setFit(v.fit);
+    if (VALID_CAMERA_IDS.has(v.camera)) setCamera(v.camera);
+    if (SECONDS.includes(Number(v.seconds))) setSeconds(Number(v.seconds));
+    if (v.resolution === "480p" || v.resolution === "720p") setResolution(v.resolution);
+    if (typeof v.enhance === "boolean") setEnhance(v.enhance);
+    if (v.model) setModel(v.model);
   };
 
   if (feature && !supported) {
@@ -109,10 +257,21 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
     );
   }
 
+  const sourceSize = source?.width && source?.height ? { width: source.width, height: source.height } : measuredSize;
+  const endSize = endSource?.width && endSource?.height ? { width: endSource.width, height: endSource.height } : measuredEndSize;
+  const sourceRatio = sourceSize?.width && sourceSize?.height ? sourceSize.width / sourceSize.height : null;
+  const sourceHint = sourceSize
+    ? t("原图比例（{w}×{h}）", { w: sourceSize.width, h: sourceSize.height })
+    : t("保持原图比例");
+  const showFit = mode === "image" && Boolean(source) && (
+    ratioDiffers(aspect, sourceSize) || (Boolean(endSource) && endRatioDiffers(aspect, sourceRatio, endSize))
+  );
+  const showQuickPreview = !(seconds === 3 && resolution === "480p");
+  const lowVram720 = resolution === "720p" && typeof system?.vramGb === "number" && system.vramGb < 30;
   const canRun = serviceReady && ready && !job.running && text.trim() && (mode === "text" || source);
 
   return (
-    <div className="studio">
+    <div className="studio video-page">
       <aside className="composer-panel" aria-label={t("视频创作")}>
         <div className="mode-switch mode-switch-2" role="tablist">
           <button type="button" role="tab" aria-selected={mode === "text"} className={mode === "text" ? "mode-item is-active" : "mode-item"} onClick={() => setMode("text")}>
@@ -125,10 +284,100 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
           </button>
         </div>
 
+        <PresetBar
+          module="video"
+          values={{
+            aspect,
+            fit,
+            camera,
+            seconds,
+            resolution,
+            enhance,
+            model: model?.model || "",
+          }}
+          onApply={applyPreset}
+        />
+
         {mode === "image" ? (
           <div className="field-group">
             <span className="field-label">{t("第一帧画面")}</span>
-            <SourcePicker value={source} onChange={setSource} label={t("上传一张图片")} />
+            <SourcePicker compact value={source} onChange={setSource} label={t("上传一张图片")} />
+            <div className="video-end-box">
+              <div className="video-end-head">
+                <button
+                  type="button"
+                  className="video-end-toggle"
+                  aria-expanded={endOpen}
+                  onClick={() => setEndOpen((v) => !v)}
+                >
+                  {endOpen ? <CaretDown size={14} /> : <CaretRight size={14} />}
+                  <span>{t("加一张结尾画面（可选）")}</span>
+                  {endSource ? <em className="video-end-badge">{t("已添加")}</em> : null}
+                </button>
+                {endSource && !endOpen ? (
+                  <button
+                    type="button"
+                    className="video-end-clear"
+                    onClick={() => setEndSource(null)}
+                    title={t("移除结尾画面")}
+                    aria-label={t("移除结尾画面")}
+                  >
+                    <X size={14} />
+                  </button>
+                ) : null}
+              </div>
+              {endOpen ? (
+                <div className="video-end-body">
+                  {source && !endSource ? (
+                    <button
+                      type="button"
+                      className="video-loop-btn"
+                      onClick={() => setEndSource({ ...source })}
+                    >
+                      <ArrowsClockwise size={14} />
+                      <span>{t("用同一张图，做成循环")}</span>
+                    </button>
+                  ) : null}
+                  <SourcePicker compact value={endSource} onChange={setEndSource} label={t("上传结尾图片")} />
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="field-group">
+          <span className="field-label">{t("画面比例")}</span>
+          <AspectPicker
+            options={mode === "image" ? IMAGE_ASPECTS : BASE_ASPECTS}
+            value={aspect}
+            onChange={setAspect}
+            label={t("画面比例")}
+            sourceRatio={sourceRatio}
+            sourceHint={sourceHint}
+          />
+          {mode === "image" && source ? (
+            <FramePreview
+              src={source.preview}
+              endSrc={endSource?.preview}
+              aspect={aspect}
+              fit={fit}
+              sourceSize={sourceSize}
+              onNaturalSize={setMeasuredSize}
+              onEndNaturalSize={setMeasuredEndSize}
+            />
+          ) : null}
+        </div>
+
+        {showFit ? (
+          <div className="field-group">
+            <span className="field-label">{t("画面填充")}</span>
+            <RadioOptions
+              options={FITS}
+              value={fit}
+              onChange={setFit}
+              label={t("画面填充")}
+              className="segmented video-fit-picker"
+            />
           </div>
         ) : null}
 
@@ -138,14 +387,30 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
           value={text}
           onChange={setText}
           maxLength={500}
-          placeholder={mode === "image" ? t("例如：云雾缓缓流动，镜头慢慢推近") : t("例如：一只橘猫在窗台上伸懒腰，窗外下着小雨")}
-          polish={{ ready: writerReady, params: { target: "video", fromImage: mode === "image" } }}
+          placeholder={mode === "image" ? t("例如：云雾缓缓流动，树叶随风轻摆") : t("例如：一只橘猫在窗台上伸懒腰，窗外下着小雨")}
+          hint={t("想让人物说话，把台词放在引号里，支持法语等语言")}
+          polish={{ ready: writerReady, params: { target: "video", fromImage: mode === "image", camera } }}
           onError={setError}
         />
         <label className="check-row">
           <input type="checkbox" checked={enhance} onChange={(e) => setEnhance(e.target.checked)} />
-          {t("自动补充镜头和细节描述（推荐）")}
+          {t("自动补充画面细节描述（推荐）")}
         </label>
+
+        <div className="field-group">
+          <span className="field-label">{t("镜头")}</span>
+          <RadioOptions
+            options={CAMERAS}
+            value={camera}
+            onChange={setCamera}
+            label={t("镜头")}
+            className="video-camera-group"
+            itemClassName="video-camera-option"
+          />
+          {camera === "push-in" ? (
+            <p className="video-warn-hint" role="status">{t("人物可能超出画面")}</p>
+          ) : null}
+        </div>
 
         <div className="field-row">
           <div className="field-group">
@@ -171,6 +436,12 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
           </div>
         </div>
 
+        {lowVram720 ? (
+          <p className="video-warn-hint video-vram-hint" role="status">
+            {t("720p 视频需要约 28 GB 显存，本机 {vram} GB，建议用 480p。", { vram: system.vramGb })}
+          </p>
+        ) : null}
+
         <div className="field-group">
           <span className="field-label">{t("模型")}</span>
           <ModelPicker options={tasks["video.generate"]} value={model} onChange={setModel} models={models} />
@@ -178,10 +449,22 @@ export function VideoPage({ active = true, features, serviceReady, system, initi
 
         {serviceReady ? <ModelGate modelIds={[model?.model]} onInstalled={onModelsChanged} /> : null}
         <div className="composer-footer">
-          <button type="button" className="generate-button" disabled={!canRun} onClick={run}>
-            <Sparkle size={20} weight="fill" />
-            <span>{job.running ? t("正在生成…") : t("生成视频")}</span>
-          </button>
+          <div className="video-footer-actions">
+            <button type="button" className="generate-button" disabled={!canRun} onClick={() => run()}>
+              <Sparkle size={20} weight="fill" />
+              <span>{job.running ? t("正在生成…") : t("生成视频")}</span>
+            </button>
+            {showQuickPreview ? (
+              <button
+                type="button"
+                className="button button-secondary video-quick-preview"
+                disabled={!canRun}
+                onClick={() => run({ seconds: 3, resolution: "480p" })}
+              >
+                {t("快速预览（3 秒 480p）")}
+              </button>
+            ) : null}
+          </div>
           <p className="generate-note">
             {!serviceReady
               ? t("正在连接本地引擎")

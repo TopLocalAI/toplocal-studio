@@ -14,8 +14,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from . import config, errors, procs
-from .i18n import tr
-from .i18n_en import EN
+from .i18n import TABLES, tr
 
 STALL_SECONDS = 600  # no engine output for this long means it hangs
 
@@ -55,6 +54,7 @@ class Job:
     result: dict | None = None
     error: str | None = None
     title: str = ""
+    stages: list = field(default_factory=list)  # [label, seconds since start]: shows where the time went
     title_template: list | None = None  # [source text, values]: re-translated whenever it is shown
     _proc: asyncio.subprocess.Process | None = None
     _cancelled: bool = False
@@ -80,6 +80,7 @@ class Job:
             "progress": round(self.progress, 1),
             "label": self.label,
             "created": self.created,
+            "stages": self.stages,
             "elapsedSeconds": round(end - (self.started or end)),
             "params": self.params,
             "result": self.result,
@@ -94,6 +95,8 @@ class Job:
         if progress is not None:
             self.progress = max(self.progress, min(99.0, progress))
         if label is not None:
+            if label != self.label:
+                self.stages.append([label, round(time.time() - (self.started or self.created), 1)])
             self.label = label
 
     async def run(self, cmd: list, *, cwd: Path | None = None, log_name: str = "engine.log",
@@ -240,7 +243,7 @@ def localized_title(data: dict) -> str:
         return tr(template[0], **template[1])
     title = data.get("title") or ""
     for frame in TITLE_FRAMES:
-        for form in {frame, EN.get(frame, frame)}:
+        for form in {frame, *(table.get(frame, frame) for table in TABLES.values())}:
             pattern = "^" + re.escape(form).replace(re.escape("{text}"), "(?P<text>.*)").replace(
                 re.escape("{name}"), "(?P<name>.*)").replace(re.escape("{title}"), "(?P<title>.*)") + "$"
             m = re.match(pattern, title, re.S)

@@ -1,17 +1,24 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChatCircleDots,
   DownloadSimple,
   FileText,
   FilmStrip,
   MusicNotes,
+  Scissors,
+  SlidersHorizontal,
   Sparkle,
   Timer,
+  UploadSimple,
 } from "@phosphor-icons/react";
 import { api, fileUrl, formatDuration, saveResult } from "../api";
 import { ModelGate } from "../components/ModelGate";
 import { ModelPicker } from "../components/ModelPicker";
+import { PresetBar } from "../components/PresetBar";
 import { PromptBox } from "../components/PromptBox";
+import { RepaintPanel } from "../components/RepaintPanel";
+import { StylePicker } from "../components/StylePicker";
+import { StemsPanel } from "../components/StemsPanel";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Welcome } from "../components/Welcome";
 import { MUSIC_EXAMPLES } from "../examples";
@@ -21,13 +28,27 @@ import { Toast, useToast } from "../components/Toast";
 import { ExportDialog } from "../components/ExportDialog";
 import { JobOverlay } from "../components/JobOverlay";
 import { MusicPlayer } from "../components/MusicPlayer";
-import { MUSIC_MODES, MUSIC_STYLES, VISUAL_STYLES } from "../data";
+import {
+  defaultMusicStyles,
+  MUSIC_MAX_STYLES,
+  MUSIC_MODES,
+  MUSIC_VOCAL_STYLES,
+  VISUAL_STYLES,
+} from "../data";
 import { useAudioPlayer } from "../hooks/useAudioPlayer";
 import { useJob } from "../hooks/useJob";
-import { t } from "../i18n";
+import { t, useLanguage } from "../i18n";
+import "../styles/music.css";
 
 const MODE_ICONS = { prompt: ChatCircleDots, lyrics: FileText, instrumental: MusicNotes };
 const DURATIONS = [60, 120, 180, 240];
+const LYRICS_LANGUAGES = [
+  { id: "", label: "自动", translate: true },
+  { id: "zh", label: "中文" },
+  { id: "en", label: "English" },
+  { id: "fr", label: "Français" },
+];
+const ARRANGEMENT_MAX = 300;
 
 function estimate(engine, mode, duration, text) {
   if (engine === "chinese" && mode !== "instrumental") {
@@ -37,18 +58,37 @@ function estimate(engine, mode, duration, text) {
   return 15 + 0.65 * duration + (mode === "prompt" ? 15 : 0);
 }
 
-export function MusicPage({ active = true, features, serviceReady , onModelsChanged }) {
+export function MusicPage({ active = true, features, serviceReady, onModelsChanged }) {
+  const [uiLang] = useLanguage();
   const [mode, setMode] = useState("prompt");
   // Unedited modes fall back to the default text in the current UI language.
   const [texts, setTexts] = useState({});
-  const [styles, setStyles] = useState(["华语流行", "温柔", "女声"]);
+  const [arrangement, setArrangement] = useState("");
+  const [customStyles, setCustomStyles] = useState(null);
+  const [language, setLanguage] = useState("");
   const [duration, setDuration] = useState(120);
   const [visual, setVisual] = useState("flow");
   const [song, setSong] = useState(null);
   const [recent, setRecent] = useState([]);
+  const [stemsItems, setStemsItems] = useState([]);
+  const [stemsOpen, setStemsOpen] = useState(false);
+  const [stemsDismissedId, setStemsDismissedId] = useState(null);
+  const [importStemsOpen, setImportStemsOpen] = useState(false);
+  const [importSource, setImportSource] = useState(null);
+  const [activeStemsItem, setActiveStemsItem] = useState(null);
+  const [stemsError, setStemsError] = useState("");
+  const [stopStemsSignal, setStopStemsSignal] = useState(0);
+  const stemsTargetRef = useRef(null);
+  const [repaintOpen, setRepaintOpen] = useState(false);
+  const [repaintError, setRepaintError] = useState("");
+  const [repaintRange, setRepaintRange] = useState(null);
+  const [compareMode, setCompareMode] = useState("new");
   const [exportState, setExportState] = useState({ open: false });
   const [error, setError] = useState("");
   const toast = useToast();
+
+  const styles = customStyles ?? defaultMusicStyles(uiLang);
+
   const save = async (id, file, title) => {
     try {
       toast.show(await saveResult(id, file, title));
@@ -60,10 +100,20 @@ export function MusicPage({ active = true, features, serviceReady , onModelsChan
   const feature = (id) => features.find((f) => f.id === id);
   const writerReady = feature("music.writer")?.ready;
   const { models, tasks } = useModels(onModelsChanged);
-  // YuE2 only sings: instrumentals always use ACE-Step.
-  const options = (tasks["music.generate"] || []).filter((o) => mode !== "instrumental" || o.model !== "music.yue2");
+  const stemsInstalled = Boolean(models.find((m) => m.id === "music.stems")?.installed);
+  const aceInstalled = Boolean(models.find((m) => m.id === "music.ace")?.installed);
+
+  // YuE2 only sings Chinese/English: hide it for instrumentals and French lyrics,
+  // temporarily falling back to ACE-Step without overwriting the user's saved model.
+  const allowYue2 = mode !== "instrumental" && language !== "fr";
+  const options = (tasks["music.generate"] || []).filter((o) => allowYue2 || o.model !== "music.yue2");
   const [model, setModel] = useTaskModel("music.generate", tasks["music.generate"]);
-  const chosen = options.find((o) => o.model === model?.model) || options.find((o) => o.supported) || null;
+  const chosen =
+    options.find((o) => o.model === model?.model) ||
+    options.find((o) => o.model === "music.ace" && o.supported) ||
+    options.find((o) => o.supported) ||
+    null;
+
   const modeInfo = MUSIC_MODES.find((m) => m.id === mode);
   const text = texts[mode] ?? t(modeInfo.defaultValue);
   const effectiveEngine = chosen?.model === "music.yue2" ? "chinese" : "standard";
@@ -71,11 +121,16 @@ export function MusicPage({ active = true, features, serviceReady , onModelsChan
   const loadRecent = useCallback(async () => {
     try {
       const { items } = await api.library("music");
-      const songs = items.filter((i) => i.task === "generate");
+      const songs = items.filter((i) => i.task === "generate" || i.task === "repaint");
+      const stems = items.filter((i) => i.task === "stems" && i.result?.stems);
       setRecent(songs);
+      setStemsItems(stems);
       setSong((c) => (c && !songs.some((i) => i.id === c.id) ? null : c)); // deleted in the library
+      setActiveStemsItem((c) => (c && !stems.some((i) => i.id === c.id) ? null : c));
+      return { songs, stems };
     } catch {
       /* service not ready yet */
+      return null;
     }
   }, []);
 
@@ -83,12 +138,81 @@ export function MusicPage({ active = true, features, serviceReady , onModelsChan
     if (serviceReady && active) loadRecent();
   }, [serviceReady, active, loadRecent]);
 
+  // Allow LibraryPage to re-open any stems result directly in MusicPage.
+  useEffect(() => {
+    const onOpenStems = async (e) => {
+      const item = e.detail;
+      if (!item?.id) return;
+      const loaded = await loadRecent();
+      const sourceSongId = item.params?.source?.library;
+      const matchedSong = sourceSongId ? (loaded?.songs || recent).find((s) => s.id === sourceSongId) : null;
+      setStemsError("");
+      setRepaintOpen(false);
+      setRepaintRange(null);
+      setCompareMode("new");
+      if (matchedSong) {
+        setImportStemsOpen(false);
+        setActiveStemsItem(null);
+        setSong(matchedSong);
+        setStemsOpen(true);
+      } else {
+        setSong(null);
+        setImportStemsOpen(true);
+        setActiveStemsItem(item);
+        setStemsOpen(false);
+      }
+    };
+    window.addEventListener("toplocal:open-stems", onOpenStems);
+    return () => window.removeEventListener("toplocal:open-stems", onOpenStems);
+  }, [loadRecent, recent]);
+
   const generation = useJob((finished) => {
     if (finished.status === "done") {
+      setImportStemsOpen(false);
+      setActiveStemsItem(null);
+      setStemsOpen(false);
+      setRepaintOpen(false);
+      setRepaintRange(null);
+      setRepaintError("");
+      setCompareMode("new");
       setSong(finished);
       loadRecent();
     } else if (finished.status === "error") {
       setError(finished.error || t("生成失败"));
+    }
+  });
+
+  const repaintJob = useJob((finished) => {
+    if (finished.status === "done") {
+      setRepaintError("");
+      setRepaintOpen(false);
+      setRepaintRange(null);
+      setImportStemsOpen(false);
+      setActiveStemsItem(null);
+      setStemsOpen(false);
+      setCompareMode("new");
+      setSong(finished);
+      loadRecent();
+    } else if (finished.status === "error") {
+      setRepaintError(finished.error || t("重做失败"));
+    }
+  });
+
+  const stemsJob = useJob((finished) => {
+    const target = stemsTargetRef.current;
+    stemsTargetRef.current = null;
+    if (finished.status === "done") {
+      setStemsError("");
+      setRepaintOpen(false);
+      setRepaintRange(null);
+      if (target?.type === "import") {
+        setActiveStemsItem(finished);
+      } else {
+        setStemsOpen(true);
+      }
+      loadRecent();
+    } else if (finished.status === "error") {
+      setStemsError(finished.error || t("分轨失败"));
     }
   });
 
@@ -102,8 +226,30 @@ export function MusicPage({ active = true, features, serviceReady , onModelsChan
     }
   }, [exporter.job, exporter.running, exportState.open]);
 
-  const audioSrc = useMemo(() => (song?.result?.audio ? fileUrl(song.id, song.result.audio) : ""), [song]);
+  const parentSong = useMemo(
+    () => (song?.task === "repaint" && song.result?.parent ? recent.find((s) => s.id === song.result.parent) || null : null),
+    [song, recent],
+  );
+  const activeCompare = parentSong && !repaintOpen ? compareMode : "new";
+  const displaySong = activeCompare === "original" && parentSong ? parentSong : song;
+
+  const audioSrc = useMemo(() => (displaySong?.result?.audio ? fileUrl(displaySong.id, displaySong.result.audio) : ""), [displaySong]);
   const player = useAudioPlayer(audioSrc, 0);
+
+  const pauseMainPlayer = useCallback(() => {
+    if (player.isPlaying) player.pause();
+  }, [player]);
+
+  const stopStemPlayback = useCallback(() => {
+    setStopStemsSignal((n) => n + 1);
+  }, []);
+
+  const switchCompare = (nextMode) => {
+    if (nextMode === compareMode || !parentSong) return;
+    stopStemPlayback();
+    player.preservePosition();
+    setCompareMode(nextMode);
+  };
 
   const blocked = !chosen?.installed || (mode === "prompt" && !writerReady);
   const blockedReason = !serviceReady
@@ -116,8 +262,21 @@ export function MusicPage({ active = true, features, serviceReady , onModelsChan
 
   const start = async () => {
     setError("");
+    const submitStyles = (mode === "instrumental" ? styles.filter((s) => !MUSIC_VOCAL_STYLES.includes(s)) : styles).slice(
+      0,
+      MUSIC_MAX_STYLES,
+    );
     try {
-      await generation.submit("music", "generate", { mode, text, styles, duration, engine: effectiveEngine, model: chosen?.model });
+      await generation.submit("music", "generate", {
+        mode,
+        text,
+        styles: submitStyles,
+        arrangement: mode === "lyrics" ? arrangement.trim() : "",
+        language: mode === "instrumental" ? "" : language,
+        duration,
+        engine: effectiveEngine,
+        model: chosen?.model,
+      });
     } catch (e) {
       setError(e.message);
     }
@@ -127,22 +286,172 @@ export function MusicPage({ active = true, features, serviceReady , onModelsChan
   const fillExample = (ex) => {
     setMode(ex.mode);
     setTexts((prev) => ({ ...prev, [ex.mode]: t(ex.prompt) }));
-    if (ex.styles.length) setStyles(ex.styles);
+    if (ex.styles.length) setCustomStyles(ex.styles.slice(0, MUSIC_MAX_STYLES));
     setError("");
   };
 
   const startExport = async () => {
-    if (!song) return;
+    const target = displaySong || song;
+    if (!target) return;
     setExportState({ open: true, status: "running", progress: 0, label: t("正在准备"), result: null });
     try {
-      await exporter.submit("music", "export-video", { source: song.id, visual });
+      await exporter.submit("music", "export-video", { source: target.id, visual });
     } catch (e) {
       setExportState({ open: true, status: "error", progress: 0, label: e.message });
     }
   };
 
-  const toggleStyle = (style) =>
-    setStyles((list) => (list.includes(style) ? list.filter((s) => s !== style) : [...list, style].slice(-4)));
+  const selectSong = (nextSong) => {
+    setSong(nextSong);
+    setImportStemsOpen(false);
+    setActiveStemsItem(null);
+    setStemsOpen(false);
+    setStemsDismissedId(null);
+    setStemsError("");
+    setRepaintOpen(false);
+    setRepaintRange(null);
+    setRepaintError("");
+    setCompareMode("new");
+  };
+
+  const openRepaint = () => {
+    if (!song) return;
+    if (repaintOpen) {
+      setRepaintOpen(false);
+      setRepaintRange(null);
+      return;
+    }
+    const target = compareMode === "original" && parentSong ? parentSong : song;
+    if (target !== song) {
+      setSong(target);
+      setCompareMode("new");
+    }
+    setImportStemsOpen(false);
+    setActiveStemsItem(null);
+    setStemsOpen(false);
+    setStemsDismissedId(target.id);
+    setRepaintError("");
+    setRepaintOpen(true);
+  };
+
+  const startRepaint = async ({ start: s, end: e, lyrics: editedLyrics }) => {
+    if (!song || !aceInstalled || repaintJob.running) return;
+    const file = song.result?.wav || song.result?.audio;
+    if (!file) return;
+    setRepaintError("");
+    player.pause();
+    try {
+      await repaintJob.submit("music", "repaint", {
+        source: { library: song.id, file },
+        sourceName: song.title || "",
+        start: s,
+        end: e,
+        lyrics: editedLyrics,
+      });
+    } catch (err) {
+      setRepaintError(err.message);
+    }
+  };
+
+  const songStems = useMemo(
+    () => (song ? stemsItems.find((s) => s.params?.source?.library === song.id) || null : null),
+    [song, stemsItems],
+  );
+
+  // Standalone stems (from uploaded audio) appear in the recent strip so users can reopen them.
+  const standaloneStems = useMemo(() => {
+    const songIds = new Set(recent.map((s) => s.id));
+    return stemsItems.filter((s) => !s.params?.source?.library || !songIds.has(s.params.source.library));
+  }, [recent, stemsItems]);
+
+  const startSongStems = async () => {
+    if (!song) return;
+    setStemsError("");
+    setRepaintOpen(false);
+    setRepaintRange(null);
+    setImportStemsOpen(false);
+    setActiveStemsItem(null);
+    setStemsDismissedId(null);
+    setStemsOpen(true);
+    if (!stemsInstalled || stemsJob.running) return;
+    const file = song.result?.wav || song.result?.audio;
+    if (!file) return;
+    stemsTargetRef.current = { type: "song", songId: song.id };
+    try {
+      await stemsJob.submit("music", "stems", {
+        source: { library: song.id, file },
+        sourceName: song.title || "",
+      });
+    } catch (e) {
+      stemsTargetRef.current = null;
+      setStemsError(e.message);
+    }
+  };
+
+  const startImportStems = async () => {
+    if (!importSource?.upload || !stemsInstalled || stemsJob.running) return;
+    setStemsError("");
+    stemsTargetRef.current = { type: "import" };
+    try {
+      await stemsJob.submit("music", "stems", {
+        source: { upload: importSource.upload },
+        sourceName: importSource.name || "",
+      });
+    } catch (e) {
+      stemsTargetRef.current = null;
+      setStemsError(e.message);
+    }
+  };
+
+  const openImportStems = () => {
+    setImportStemsOpen((open) => {
+      if (!open) {
+        setRepaintOpen(false);
+        setRepaintRange(null);
+      }
+      return !open;
+    });
+    setStemsError("");
+    if (importStemsOpen) setActiveStemsItem(null);
+  };
+
+  const openStandaloneStems = (item) => {
+    setSong(null);
+    setImportStemsOpen(true);
+    setActiveStemsItem(item);
+    setStemsOpen(false);
+    setRepaintOpen(false);
+    setRepaintRange(null);
+    setStemsError("");
+  };
+
+  const runningForSong = stemsJob.running && stemsTargetRef.current?.type === "song" && stemsTargetRef.current?.songId === song?.id;
+  const runningForImport = stemsJob.running && stemsTargetRef.current?.type === "import";
+  const showRepaint = Boolean(song && repaintOpen && !importStemsOpen);
+  const showSongStems = Boolean(
+    song && !importStemsOpen && !repaintOpen && (stemsOpen || runningForSong || (songStems && stemsDismissedId !== song.id)),
+  );
+  const highlightRange = showRepaint && repaintRange ? repaintRange : song?.result?.range || null;
+
+  const presetValues = useMemo(
+    () => ({
+      styles,
+      duration,
+      language,
+      model: chosen?.model || "",
+      arrangement,
+    }),
+    [styles, duration, language, chosen?.model, arrangement],
+  );
+
+  const applyPreset = (v) => {
+    if (!v) return;
+    if (Array.isArray(v.styles)) setCustomStyles(v.styles.slice(0, MUSIC_MAX_STYLES));
+    if (typeof v.duration === "number" && DURATIONS.includes(v.duration)) setDuration(v.duration);
+    if (typeof v.language === "string") setLanguage(v.language);
+    if (typeof v.model === "string" && v.model) setModel(v.model);
+    if (typeof v.arrangement === "string") setArrangement(v.arrangement.slice(0, ARRANGEMENT_MAX));
+  };
 
   const expected = Math.round(estimate(effectiveEngine, mode, duration, text));
 
@@ -161,12 +470,14 @@ export function MusicPage({ active = true, features, serviceReady , onModelsChan
                 className={mode === m.id ? "mode-item is-active" : "mode-item"}
                 onClick={() => setMode(m.id)}
               >
-                <Icon size={17} />
+                <Icon size={16} />
                 <span>{t(m.label)}</span>
               </button>
             );
           })}
         </div>
+
+        <PresetBar module="music" values={presetValues} onApply={applyPreset} />
 
         <PromptBox
           id="song-text"
@@ -180,22 +491,54 @@ export function MusicPage({ active = true, features, serviceReady , onModelsChan
           onError={setError}
         />
 
-        <div className="field-group">
-          <span className="field-label">{t("风格（最多 4 个）")}</span>
-          <div className="style-chips">
-            {MUSIC_STYLES.map((s) => (
-              <button
-                key={s}
-                type="button"
-                className={styles.includes(s) ? "chip is-active" : "chip"}
-                aria-pressed={styles.includes(s)}
-                onClick={() => toggleStyle(s)}
-              >
-                {t(s)}
-              </button>
-            ))}
+        {mode === "lyrics" ? (
+          <div className="field-group">
+            <label htmlFor="song-arrangement" className="field-label">{t("编曲描述（可选）")}</label>
+            <div className="arrangement-card">
+              <textarea
+                id="song-arrangement"
+                className="arrangement-input"
+                maxLength={ARRANGEMENT_MAX}
+                value={arrangement}
+                placeholder={t("例如：中速 95 BPM，吉他与温暖鼓点，深夜氛围，沙哑男声")}
+                onChange={(e) => setArrangement(e.target.value)}
+              />
+              <div className="arrangement-bar">
+                <span className="prompt-count">
+                  {arrangement.length} / {ARRANGEMENT_MAX}
+                </span>
+              </div>
+            </div>
           </div>
-        </div>
+        ) : null}
+
+        <StylePicker
+          value={styles}
+          onChange={setCustomStyles}
+          hideVocal={mode === "instrumental"}
+          language={uiLang}
+          max={MUSIC_MAX_STYLES}
+        />
+
+        {mode !== "instrumental" ? (
+          <div className="field-group music-lang-row">
+            <span className="field-label">{t("歌词语言")}</span>
+            <div className="music-lang-pills" role="radiogroup" aria-label={t("歌词语言")}>
+              {LYRICS_LANGUAGES.map((l) => (
+                <button
+                  key={l.id || "auto"}
+                  type="button"
+                  role="radio"
+                  aria-checked={language === l.id}
+                  className={language === l.id ? "is-active" : ""}
+                  onClick={() => setLanguage(l.id)}
+                >
+                  {l.translate ? t(l.label) : l.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
         <div className={effectiveEngine === "standard" ? "field-row" : ""}>
           <div className="field-group">
@@ -237,8 +580,11 @@ export function MusicPage({ active = true, features, serviceReady , onModelsChan
 
       <main className="studio-stage">
         <MusicPlayer
-          song={song}
+          song={displaySong}
           player={player}
+          onPlay={stopStemPlayback}
+          compare={parentSong && !showRepaint ? { active: activeCompare, onChange: switchCompare, range: song.result?.range } : null}
+          highlightRange={highlightRange}
           overlay={<JobOverlay job={generation} />}
           visual={{ visuals: VISUAL_STYLES, visual, onVisualChange: setVisual }}
           empty={
@@ -251,26 +597,157 @@ export function MusicPage({ active = true, features, serviceReady , onModelsChan
             />
           }
         />
+
         {song ? (
-        <div className="song-actions">
-          <button type="button" className="button button-secondary" disabled={!song} onClick={() => save(song.id, song.result.audio, song.title)}>
-            <DownloadSimple size={18} /> {t("下载音频")}
-          </button>
-          <button type="button" className="button button-secondary" disabled={!song} onClick={startExport}>
-            <FilmStrip size={18} /> {t("导出动效视频")}
-          </button>
-        </div>
+          <div className="song-actions">
+            <button
+              type="button"
+              className="button button-secondary"
+              disabled={!displaySong}
+              onClick={() => save(displaySong.id, displaySong.result.audio, displaySong.title)}
+            >
+              <DownloadSimple size={18} /> {t("下载音频")}
+            </button>
+            <button type="button" className="button button-secondary" disabled={!displaySong} onClick={startExport}>
+              <FilmStrip size={18} /> {t("导出动效视频")}
+            </button>
+            <button
+              type="button"
+              className={repaintOpen ? "button button-secondary is-active-action" : "button button-secondary"}
+              disabled={!song}
+              onClick={openRepaint}
+            >
+              <Scissors size={18} /> {repaintJob.running ? t("正在重做…") : t("重做一段")}
+            </button>
+            <button
+              type="button"
+              className="button button-secondary"
+              disabled={!song || runningForSong}
+              onClick={
+                songStems
+                  ? () => {
+                      setRepaintOpen(false);
+                      setRepaintRange(null);
+                      setImportStemsOpen(false);
+                      setStemsDismissedId(null);
+                      setStemsOpen(true);
+                    }
+                  : startSongStems
+              }
+            >
+              <SlidersHorizontal size={18} /> {runningForSong ? t("正在分轨…") : t("分轨")}
+            </button>
+            <button type="button" className="stems-import-trigger stems-import-inline" onClick={openImportStems}>
+              <UploadSimple size={15} /> {t("导入歌曲分轨")}
+            </button>
+          </div>
+        ) : (
+          <div className="stems-import-bar">
+            <button type="button" className="stems-import-trigger" onClick={openImportStems}>
+              <SlidersHorizontal size={15} /> {t("导入自己的歌分轨")}
+            </button>
+          </div>
+        )}
+
+        {showRepaint ? (
+          <RepaintPanel
+            song={song}
+            duration={player.duration || song.result?.duration || 0}
+            currentTime={player.currentTime}
+            isRangePlaying={player.isRangePlaying}
+            onRangeChange={setRepaintRange}
+            onPreviewRange={(s, e) => {
+              stopStemPlayback();
+              player.playRange(s, e);
+            }}
+            onStopPreview={player.pause}
+            job={repaintJob}
+            running={repaintJob.running}
+            aceInstalled={aceInstalled}
+            serviceReady={serviceReady}
+            onModelsChanged={onModelsChanged}
+            onStart={startRepaint}
+            onClose={() => {
+              setRepaintOpen(false);
+              setRepaintRange(null);
+            }}
+            error={repaintError}
+          />
         ) : null}
-        {recent.length ? (
+
+        {showSongStems ? (
+          <StemsPanel
+            stemsItem={songStems}
+            title={song.title || t("未命名")}
+            job={stemsJob}
+            running={runningForSong}
+            stemsInstalled={stemsInstalled}
+            serviceReady={serviceReady}
+            onModelsChanged={onModelsChanged}
+            onStart={startSongStems}
+            onDownload={save}
+            onClose={() => {
+              setStemsOpen(false);
+              setStemsDismissedId(song.id);
+            }}
+            onPlayStart={pauseMainPlayer}
+            stopSignal={stopStemsSignal}
+            error={stemsError}
+          />
+        ) : null}
+
+        {importStemsOpen ? (
+          <StemsPanel
+            importMode
+            importSource={importSource}
+            onImportSourceChange={(val) => {
+              setImportSource(val);
+              if (val) setActiveStemsItem(null);
+            }}
+            stemsItem={activeStemsItem}
+            title={activeStemsItem?.title || importSource?.name || ""}
+            job={stemsJob}
+            running={runningForImport}
+            stemsInstalled={stemsInstalled}
+            serviceReady={serviceReady}
+            onModelsChanged={onModelsChanged}
+            onStart={startImportStems}
+            onDownload={save}
+            onClose={() => {
+              setImportStemsOpen(false);
+              setActiveStemsItem(null);
+            }}
+            onPlayStart={pauseMainPlayer}
+            stopSignal={stopStemsSignal}
+            error={stemsError}
+          />
+        ) : null}
+
+        {recent.length || standaloneStems.length ? (
           <div className="recent-strip recent-strip-flat" aria-label={t("最近生成")}>
-            <button type="button" className={song ? "recent-item recent-examples" : "recent-item recent-examples is-active"} onClick={() => setSong(null)}>
+            <button
+              type="button"
+              className={song || activeStemsItem ? "recent-item recent-examples" : "recent-item recent-examples is-active"}
+              onClick={() => selectSong(null)}
+            >
               <strong><Sparkle size={14} weight="fill" /> {t("示例")}</strong>
               <span>{t("灵感和例子")}</span>
             </button>
             {recent.slice(0, 8).map((item) => (
-              <button key={item.id} type="button" className={song?.id === item.id ? "recent-item is-active" : "recent-item"} onClick={() => setSong(item)}>
+              <button key={item.id} type="button" className={song?.id === item.id ? "recent-item is-active" : "recent-item"} onClick={() => selectSong(item)}>
                 <strong>{item.title || t("未命名")}</strong>
                 <span>{formatDuration(item.result?.duration)}</span>
+              </button>
+            ))}
+            {standaloneStems.slice(0, 4).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={activeStemsItem?.id === item.id ? "recent-item recent-item-stems is-active" : "recent-item recent-item-stems"}
+                onClick={() => openStandaloneStems(item)}
+              >
+                <strong><SlidersHorizontal size={13} /> {item.title || t("分轨")}</strong>
+                <span>{t("分轨")}{item.result?.duration ? ` · ${formatDuration(item.result.duration)}` : ""}</span>
               </button>
             ))}
           </div>

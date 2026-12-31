@@ -1,9 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
-import { DownloadSimple, FileText, FilmStrip, MusicNotes, Trash, Waveform } from "@phosphor-icons/react";
+import {
+  ArrowSquareOut,
+  DownloadSimple,
+  FileText,
+  FilmStrip,
+  MusicNotes,
+  SlidersHorizontal,
+  Trash,
+  Waveform,
+} from "@phosphor-icons/react";
 import { api, fileUrl, formatDuration, saveResult } from "../api";
 import { Toast, useToast } from "../components/Toast";
-import { MODULES } from "../data";
+import { MODULES, STEM_TRACKS } from "../data";
 import { getLanguage, t } from "../i18n";
+import "../styles/music.css";
+import "../styles/speech.css";
 
 const FILTERS = [{ id: "", label: "全部" }, ...MODULES.map((m) => ({ id: m.id, label: m.label }))];
 
@@ -12,7 +23,7 @@ function mainFile(item) {
   return r.video || r.image || r.audio || r.text || null;
 }
 
-export function LibraryPage() {
+export function LibraryPage({ onOpenModule }) {
   const [filter, setFilter] = useState("");
   const [items, setItems] = useState([]);
   const [error, setError] = useState("");
@@ -47,6 +58,14 @@ export function LibraryPage() {
     }
   };
 
+  const openStemsInMusic = (item) => {
+    window.dispatchEvent(new CustomEvent("toplocal:open-stems", { detail: item }));
+    onOpenModule?.("music");
+  };
+
+  const lang = getLanguage();
+  const locale = lang === "fr" ? "fr-FR" : lang === "en" ? "en-US" : "zh-CN";
+
   return (
     <section className="library-page">
       <header className="page-header">
@@ -70,34 +89,154 @@ export function LibraryPage() {
       {items.length === 0 && !error ? <p className="empty-note">{t("还没有作品，去生成一个吧。")}</p> : null}
       <div className="library-grid">
         {items.map((item) => {
+          const isStems = item.module === "music" && item.task === "stems" && Boolean(item.result?.stems);
+          const isClean = item.module === "speech" && item.task === "clean";
+          const isTranscript = item.module === "speech" && (item.task === "transcribe" || item.task === "retime");
+          const isSong = item.module === "music" && (item.task === "generate" || item.task === "repaint");
+          const stems = isStems ? item.result.stems : null;
+          const availableStems = stems ? STEM_TRACKS.filter((tr) => Boolean(stems[tr.id])) : [];
+          const previewStem = stems?.accompaniment || (availableStems[0] ? stems[availableStems[0].id] : null);
           const file = mainFile(item);
           const isVideo = Boolean(item.result?.video);
           return (
             <article key={item.id} className="library-card">
               <div className="library-thumb">
-                {isVideo ? (
+                {isClean && isVideo ? (
+                  <video src={fileUrl(item.id, item.result.video)} controls preload="metadata" playsInline />
+                ) : isVideo ? (
                   <video src={`${fileUrl(item.id, file)}#t=0.5`} preload="metadata" muted playsInline />
                 ) : item.result?.image ? (
                   <img src={fileUrl(item.id, file)} alt={item.title} />
-                ) : item.task === "transcribe" ? (
+                ) : isStems ? (
+                  <SlidersHorizontal size={34} />
+                ) : isSong ? (
+                  <MusicNotes size={34} />
+                ) : isTranscript ? (
                   <FileText size={34} />
                 ) : item.module === "speech" ? (
                   <Waveform size={34} />
                 ) : (
                   <MusicNotes size={34} />
                 )}
-                {isVideo ? <FilmStrip size={18} className="library-badge" /> : null}
+                {isVideo && !isClean ? <FilmStrip size={18} className="library-badge" /> : null}
+                {isStems ? <span className="library-stems-badge">{t("分轨")}</span> : null}
+                {isClean ? <span className="library-stems-badge">{t("去配乐")}</span> : null}
               </div>
               <div className="library-meta">
                 <strong title={item.title}>{item.title || t("未命名")}</strong>
                 <span>
-                  {new Date(item.created * 1000).toLocaleString(getLanguage() === "en" ? "en-US" : "zh-CN", { dateStyle: "short", timeStyle: "short" })}
+                  {new Date(item.created * 1000).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" })}
                   {item.result?.duration ? ` · ${formatDuration(item.result.duration)}` : ""}
                 </span>
               </div>
-              {item.result?.audio && !isVideo ? <audio controls preload="none" src={fileUrl(item.id, file)} /> : null}
+              {isStems && previewStem ? (
+                <div className="library-stems-audio">
+                  <small>{stems.accompaniment ? t("伴奏") : t(availableStems[0]?.label || "分轨")}</small>
+                  <audio controls preload="none" src={fileUrl(item.id, previewStem)} />
+                </div>
+              ) : null}
+              {isStems && availableStems.length ? (
+                <div className="library-stems-downloads">
+                  {availableStems.map((track) => (
+                    <button
+                      key={track.id}
+                      type="button"
+                      className="library-stem-chip"
+                      title={`${t("下载")} ${t(track.label)}`}
+                      onClick={() =>
+                        saveResult(item.id, stems[track.id], `${item.title || t("未命名")} - ${t(track.label)}`).then(
+                          toast.show,
+                          (e) => setError(e.message),
+                        )
+                      }
+                    >
+                      <DownloadSimple size={12} />
+                      <span>{t(track.label)}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {isClean ? (
+                <>
+                  {!isVideo && item.result?.audio ? (
+                    <div className="library-stems-audio">
+                      <small>{t("人声")}</small>
+                      <audio controls preload="none" src={fileUrl(item.id, item.result.audio)} />
+                    </div>
+                  ) : null}
+                  {item.result?.background ? (
+                    <div className="library-stems-audio">
+                      <small>{t("背景音")}</small>
+                      <audio controls preload="none" src={fileUrl(item.id, item.result.background)} />
+                    </div>
+                  ) : null}
+                  <div className="library-stems-downloads">
+                    {item.result?.video ? (
+                      <button
+                        type="button"
+                        className="library-stem-chip"
+                        title={`${t("下载")} ${t("人声视频")}`}
+                        onClick={() =>
+                          saveResult(item.id, item.result.video, `${item.title || t("未命名")} - ${t("人声")}`).then(
+                            toast.show,
+                            (e) => setError(e.message),
+                          )
+                        }
+                      >
+                        <DownloadSimple size={12} />
+                        <span>{t("人声视频")}</span>
+                      </button>
+                    ) : null}
+                    {item.result?.audio ? (
+                      <button
+                        type="button"
+                        className="library-stem-chip"
+                        title={`${t("下载")} ${t("人声")}`}
+                        onClick={() =>
+                          saveResult(item.id, item.result.audio, `${item.title || t("未命名")} - ${t("人声")}`).then(
+                            toast.show,
+                            (e) => setError(e.message),
+                          )
+                        }
+                      >
+                        <DownloadSimple size={12} />
+                        <span>{t("人声")}</span>
+                      </button>
+                    ) : null}
+                    {item.result?.background ? (
+                      <button
+                        type="button"
+                        className="library-stem-chip"
+                        title={`${t("下载")} ${t("背景音")}`}
+                        onClick={() =>
+                          saveResult(item.id, item.result.background, `${item.title || t("未命名")} - ${t("背景音")}`).then(
+                            toast.show,
+                            (e) => setError(e.message),
+                          )
+                        }
+                      >
+                        <DownloadSimple size={12} />
+                        <span>{t("背景音")}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
+              {!isStems && !isClean && item.result?.audio && !isVideo ? (
+                <audio controls preload="none" src={fileUrl(item.id, file)} />
+              ) : null}
               <div className="library-actions">
-                {file ? (
+                {isStems && onOpenModule ? (
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title={t("在音乐页打开")}
+                    onClick={() => openStemsInMusic(item)}
+                  >
+                    <ArrowSquareOut size={17} />
+                  </button>
+                ) : null}
+                {!isStems && !isClean && file ? (
                   <button
                     type="button"
                     className="icon-button"
