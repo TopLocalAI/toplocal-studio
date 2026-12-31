@@ -49,7 +49,7 @@ const VALID_CAMERA_IDS = new Set(CAMERAS.map((c) => c.id));
 
 function estimate(seconds, resolution, withImage, isWan = false) {
   if (isWan) {
-    const s = Math.round((60 * (seconds / 5) * (withImage ? 1.2 : 1)) / 5) * 5;
+    const s = Math.round(((withImage ? 70 : 90) * (seconds / 5)) / 5) * 5;
     return s < 60 ? t("约 {s} 秒", { s }) : t("约 {m} 分钟", { m: Math.round(s / 60) });
   }
   const base = 90 * (seconds / 5) * (resolution === "720p" ? 2.8 : 1);

@@ -1150,49 +1150,49 @@ def test_ming_long_text_chunking_and_real_ffmpeg_concat(monkeypatch, tmp_path):
 
     # 1. Long Chinese text in design mode: chunk 0 uses vdes, chunks 1..N-1 clone chunk 0 with its text.
     zh_sentence = "清晨的阳光洒在安静的街道上，行人们开始了一天的忙碌生活。"  # 28 chars
-    long_zh = zh_sentence * 25  # 700 chars -> 3 chunks (<= 300 chars each)
+    long_zh = zh_sentence * 25  # 700 chars
     job_design = Job(
         module="speech", task="synthesize",
         params={"text": long_zh, "voice": {"design": "沉稳的中年男声纪录片旁白"}},
     )
     res_design = asyncio.run(speech.synthesize(job_design))
     assert res_design["engine"] == "ming3_tts"
-    assert len(ming_cmds) == 3
+    assert len(ming_cmds) > 2
     first_cmd = ming_cmds[0]
     first_text = first_cmd[first_cmd.index("--text") + 1]
     first_out = first_cmd[first_cmd.index("--out") + 1]
     assert first_cmd[first_cmd.index("--task") + 1] == "vdes"
     assert "instruct=沉稳的中年男声纪录片旁白" in _req_options(first_cmd)
-    assert len(first_text) <= 300
+    assert len(first_text) <= speech.MING_FIRST_CHUNK_CJK
     for later_cmd in ming_cmds[1:]:
         assert later_cmd[later_cmd.index("--task") + 1] == "clon"
         assert later_cmd[later_cmd.index("--voice-ref") + 1] == first_out
         assert f"reference_text={first_text}" in _req_options(later_cmd)
-        assert len(later_cmd[later_cmd.index("--text") + 1]) <= 300
+        assert len(later_cmd[later_cmd.index("--text") + 1]) <= speech.MING_CHUNK_LIMIT_CJK
     assert "".join(c[c.index("--text") + 1] for c in ming_cmds) == long_zh
-    # 3 * 0.8s + 2 * 0.2s = 2.8s
-    assert res_design["duration"] == pytest.approx(2.8, abs=0.15)
+    # 0.8 s per chunk and 0.2 s between them
+    assert res_design["duration"] == pytest.approx(len(ming_cmds) - 0.2, abs=0.15)
     assert (job_design.dir / "speech.wav").is_file()
     assert (job_design.dir / "speech.m4a").is_file()
     assert not (job_design.dir / "ming_chunks").exists()
 
-    # 2. Long Latin text in clon mode: chunks <= 600 chars, all use clon with the preset ref.
+    # 2. Long Latin text in clon mode: chunks within the limit, all use clon with the preset ref.
     ming_cmds.clear()
     en_sentence = "The morning train crosses the valley while the mist lifts above the hills."
-    long_en = " ".join([en_sentence] * 18)  # ~1313 chars -> 3 chunks (<= 600 chars each)
+    long_en = " ".join([en_sentence] * 18)  # ~1313 chars
     job_latin = Job(
         module="speech", task="synthesize",
         params={"text": long_en, "voice": {"preset": "fr_documentaire"}, "model": "speech.ming", "language": "en"},
     )
     res_latin = asyncio.run(speech.synthesize(job_latin))
     assert res_latin["engine"] == "ming3_tts"
-    assert len(ming_cmds) == 3
+    assert len(ming_cmds) > 2
     for cmd in ming_cmds:
         assert cmd[cmd.index("--task") + 1] == "clon"
         assert cmd[cmd.index("--voice-ref") + 1] == str(config.ASSETS_DIR / "voices" / "fr_documentaire.wav")
-        assert len(cmd[cmd.index("--text") + 1]) <= 600
+        assert len(cmd[cmd.index("--text") + 1]) <= speech.MING_CHUNK_LIMIT_LATIN
     assert " ".join(c[c.index("--text") + 1] for c in ming_cmds) == long_en
-    assert res_latin["duration"] == pytest.approx(2.8, abs=0.15)
+    assert res_latin["duration"] == pytest.approx(len(ming_cmds) - 0.2, abs=0.15)
     assert not (job_latin.dir / "ming_chunks").exists()
 
 
@@ -1219,3 +1219,35 @@ def test_detect_tts_language(text, lang):
 ])
 def test_chinese_numbers_are_spelled_out(text, expected):
     assert speech._speakable(text, "zh") == expected
+
+
+def test_designed_voice_starts_with_a_short_reference_chunk():
+    text = "Mesdames et messieurs, bienvenue au festival. " + "Le tournage a duré quatre mois dans la lagune et la ville. " * 20
+    chunks = speech._split_ming_chunks(text, "fr", designed=True)
+    assert len(chunks[0]) <= speech.MING_FIRST_CHUNK_LATIN
+    assert all(len(c) <= speech.MING_CHUNK_LIMIT_LATIN for c in chunks)
+    assert " ".join(chunks).split() == text.split()
+
+
+def test_long_ming_reference_is_cut_in_a_pause_and_transcribed_again(tmp_path, monkeypatch):
+    rate, ref = 16000, tmp_path / "ref.wav"
+    loud = struct.pack("<h", 9000) * (rate // 10)
+    with wave.open(str(ref), "wb") as w:
+        w.setparams((1, 2, rate, 0, "NONE", ""))
+        w.writeframes(b"".join(bytes(rate // 10 * 2) if i in (80, 81) else loud for i in range(200)))
+
+    async def fake_text(job, path):
+        return f"cut {path.name}"
+
+    monkeypatch.setattr(speech, "_reference_text", fake_text)
+    job = type("J", (), {"dir": tmp_path})()
+    short, text = asyncio.run(speech._shorten_ming_reference(job, ref, "full text"))
+    with wave.open(str(short)) as w:
+        assert 8.0 <= w.getnframes() / rate <= 8.2
+    assert text == "cut voice-ref-short.wav"
+    with wave.open(str(ref), "rb") as w:
+        frames = w.readframes(9 * rate)
+    with wave.open(str(ref), "wb") as w:
+        w.setparams((1, 2, rate, 0, "NONE", ""))
+        w.writeframes(frames)
+    assert asyncio.run(speech._shorten_ming_reference(job, ref, "full text")) == (ref, "full text")

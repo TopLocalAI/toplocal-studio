@@ -58,8 +58,14 @@ QWEN_LANGUAGES = {
 }
 TTS_LANGUAGES = {k: v for k, v in QWEN_LANGUAGES.items() if k != "yue"}
 MING_LANGUAGES = {"zh", "en", "ja", "ko", "de", "fr", "es"}
-MING_CHUNK_LIMIT_CJK = 300
-MING_CHUNK_LIMIT_LATIN = 600
+# Reference audio, its transcript, the text and the generated speech share 512 positions. Measured: a 10 s
+# reference reads 600 characters in full, an 18 s one silently drops most of 300, a 28 s one fails.
+MING_CHUNK_LIMIT_CJK = 150
+MING_CHUNK_LIMIT_LATIN = 300
+MING_FIRST_CHUNK_CJK = 40  # a designed voice's first chunk becomes the reference for the rest
+MING_FIRST_CHUNK_LATIN = 130
+MING_REF_MAX_SECONDS = 12
+MING_REF_CUT_SECONDS = 10
 MING_CHUNK_GAP_SECONDS = 0.2
 SENSE_LANGUAGES = {"", "zh", "en", "yue", "ja", "ko"}
 
@@ -1221,13 +1227,20 @@ def _split_long_piece(piece: str, limit: int, is_cjk: bool) -> list[str]:
     return out
 
 
-def _split_ming_chunks(text: str, lang: str) -> list[str]:
+def _split_ming_chunks(text: str, lang: str, designed: bool = False) -> list[str]:
     """Split long text on sentence boundaries so each Ming call stays within a stable length."""
     text = text.strip()
     limit = _ming_chunk_limit(text, lang)
     is_cjk = limit == MING_CHUNK_LIMIT_CJK
     if len(text) <= limit:
         return [text]
+    if designed:
+        first, *rest = _pack_ming_chunks(text, MING_FIRST_CHUNK_CJK if is_cjk else MING_FIRST_CHUNK_LATIN, is_cjk)
+        return [first, *(_pack_ming_chunks("\n".join(rest), limit, is_cjk) if rest else [])]
+    return _pack_ming_chunks(text, limit, is_cjk)
+
+
+def _pack_ming_chunks(text: str, limit: int, is_cjk: bool) -> list[str]:
 
     sentences: list[str] = []
     for para in re.split(r"\r?\n+", text):
@@ -1280,6 +1293,27 @@ async def _prepare_clone_reference(job: Job, clone_ref) -> tuple[Path, str]:
     return ref, ref_text
 
 
+async def _shorten_ming_reference(job: Job, ref: Path, ref_text: str) -> tuple[Path, str]:
+    """Cut a long reference at its quietest moment between 6 and 10 s and transcribe what is left."""
+    try:
+        with wave.open(str(ref)) as w:
+            params, rate = w.getparams(), w.getframerate()
+            if w.getnframes() / rate <= MING_REF_MAX_SECONDS or w.getsampwidth() != 2:
+                return ref, ref_text
+            frames = w.readframes(MING_REF_CUT_SECONDS * rate)
+    except (EOFError, wave.Error):  # not a plain PCM WAV: let the engine read it
+        return ref, ref_text
+    samples = memoryview(frames).cast("h")
+    step = rate * params.nchannels // 10
+    starts = range(6 * rate * params.nchannels, len(samples) - step + 1, step)
+    quiet = min(starts, key=lambda i: sum(abs(x) for x in samples[i:i + step]))
+    short = job.dir / "voice-ref-short.wav"
+    with wave.open(str(short), "wb") as w:
+        w.setparams(params)
+        w.writeframes(samples[:quiet + step // 2 // params.nchannels * params.nchannels].tobytes())
+    return short, await _reference_text(job, short)
+
+
 async def _synthesize_ming(
     job: Job,
     model: Path,
@@ -1292,7 +1326,9 @@ async def _synthesize_ming(
     ref_text: str = "",
 ) -> None:
     speakable = _speakable(text, tts_lang)
-    chunks = _split_ming_chunks(speakable, tts_lang)
+    chunks = _split_ming_chunks(speakable, tts_lang, designed=design is not None)
+    if ref is not None:
+        ref, ref_text = await _shorten_ming_reference(job, ref, ref_text)
 
     def _chunk_cmd(chunk: str, out_wav: Path, *, use_design: bool, ref_wav: Path | None, ref_txt: str) -> list:
         if use_design:

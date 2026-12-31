@@ -238,16 +238,20 @@ async def _transcode_webm(job: Job, raw, width: int, height: int, out_w: int, ou
 async def _generate_wan(job: Job, prompt, seconds, width, height, out_w, out_h, seed, first) -> None:
     raw = job.dir / "video.webm"
     lora = catalog.part(WAN, "lora")
+    # The 4-step Turbo LoRA breaks text-only video into a mosaic at every step count, shift and size
+    # tested, while photo-to-video is clean, so text-only runs the base model with its normal settings.
+    steps, cfg = (4, 1) if first else (20, 5)
+    turbo = f"<lora:{lora.stem}:1>" if first else ""
     args = [*sdcpp.base_args(), "-M", "vid_gen", "--diffusion-model", catalog.part(WAN, "diffusion"),
             "--vae", catalog.part(WAN, "vae"), "--t5xxl", catalog.part(WAN, "t5"),
-            "--cfg-scale", "1", "--steps", 4, "--sampling-method", "euler", "--flow-shift", "5",
+            "--cfg-scale", cfg, "--steps", steps, "--sampling-method", "euler", "--flow-shift", "5",
             "--video-frames", WAN_SECONDS[seconds], "--fps", 24, "--offload-to-cpu", "--vae-tiling",
-            "--lora-model-dir", lora.parent, "-p", f"{prompt}<lora:{lora.stem}:1>",
+            "--lora-model-dir", lora.parent, "-p", f"{prompt}{turbo}",
             "-W", width, "-H", height, "-s", seed, "-o", raw]
     if first:
         args += ["-i", first]
-    expected = 45 * (seconds / 5)
-    await sdcpp.run(job, args, steps=4, expected=expected, span=(18, 85), label="正在生成画面",
+    expected = (45 if first else 75) * (seconds / 5)
+    await sdcpp.run(job, args, steps=steps, expected=expected, span=(18, 85), label="正在生成画面",
                     decode_label="正在解码视频", log_name="wan.log")
     await _transcode_webm(job, raw, width, height, out_w, out_h, sound=False)
 

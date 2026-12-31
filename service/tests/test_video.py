@@ -655,10 +655,10 @@ def test_wan5b_sdcpp_command_fallbacks_and_install_check(env_dirs, monkeypatch):
         "--diffusion-model", str(parts["diffusion"]),
         "--vae", str(parts["vae"]),
         "--t5xxl", str(parts["t5"]),
-        "--cfg-scale", "1", "--steps", "4", "--sampling-method", "euler", "--flow-shift", "5",
+        "--cfg-scale", "5", "--steps", "20", "--sampling-method", "euler", "--flow-shift", "5",
         "--video-frames", "73", "--fps", "24", "--offload-to-cpu", "--vae-tiling",
         "--lora-model-dir", str(parts["lora"].parent),
-        "-p", 'actor says "hello"<lora:Wan22_TI2V_5B_Turbo_lora_rank_64_fp16:1>',
+        "-p", 'actor says "hello"',
         "-W", "640", "-H", "640", "-s", "42",
         "-o", str(job_t2v.dir / "video.webm"),
     ]
@@ -666,8 +666,8 @@ def test_wan5b_sdcpp_command_fallbacks_and_install_check(env_dirs, monkeypatch):
     assert "--sigmas" not in cmd_t2v
     assert "-i" not in cmd_t2v
     assert "--end-img" not in cmd_t2v
-    assert kwargs_t2v["steps"] == 4
-    assert kwargs_t2v["expected"] == pytest.approx(27.0)
+    assert kwargs_t2v["steps"] == 20
+    assert kwargs_t2v["expected"] == pytest.approx(45.0)
     assert "-an" in ff_cmds[-1]
     assert "-c:a" not in ff_cmds[-1]
     assert res_t2v["model"] == "video.wan5b"
@@ -712,6 +712,8 @@ def test_wan5b_sdcpp_command_fallbacks_and_install_check(env_dirs, monkeypatch):
     assert video.END_FRAME_PROMPT not in res_i2v["prompt"]
     assert res_i2v["prompt"].startswith("Expanded shot (fixed):")
     assert kwargs_i2v["expected"] == pytest.approx(45.0)
+    assert kwargs_i2v["steps"] == 4 and cmd_i2v[cmd_i2v.index("--cfg-scale") + 1] == "1"
+    assert "<lora:Wan22_TI2V_5B_Turbo" in cmd_i2v[cmd_i2v.index("-p") + 1]
     assert res_i2v["model"] == "video.wan5b"
     assert res_i2v["sound"] is False
 
