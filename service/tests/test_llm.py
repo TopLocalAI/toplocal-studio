@@ -35,6 +35,7 @@ def env_dirs(tmp_path, monkeypatch):
         ("Une chanson douce dans la nuit avec mon amour", "fr"),
         ("Sous la pluie à Paris, je rêve d'été", "fr"),
         ("Cœur brisé", "fr"),
+        ("Changez sa robe en une robe rouge", "fr"),
         ("A quiet night driving down the highway", "en"),
         ("La la la, dancing in the summer rain", "en"),
         ("Coffee at a small café in London tonight", "en"),
@@ -188,3 +189,18 @@ def test_edit_instruction_falls_back_when_the_answer_is_unsafe(env_dirs, monkeyp
     assert ask("夜市") == answer[0] and ask("x" * 401) == ""
     monkeypatch.setattr(llm.catalog, "installed", lambda mid: False)
     assert ask("夜市") == ""
+
+
+def test_translation_drops_wrapping_quotes_but_keeps_real_ones(env_dirs, monkeypatch):
+    answers = []
+
+    async def fake_complete(job, system, user, **kwargs):
+        return answers.pop(0)
+
+    monkeypatch.setattr(llm, "complete", fake_complete)
+    monkeypatch.setattr(catalog, "installed", lambda mid: True)
+    job = Job(module="image", task="edit", params={})
+    answers.append('"Change her dress into a red dress"')
+    assert asyncio.run(llm.french_to_english(job, "Changez sa robe en une robe rouge")) == "Change her dress into a red dress"
+    answers.append('A poster with the title "NUIT D\'ABIDJAN"')
+    assert asyncio.run(llm.french_to_english(job, "Une affiche avec le titre « NUIT D'ABIDJAN »")).endswith('"NUIT D\'ABIDJAN"')

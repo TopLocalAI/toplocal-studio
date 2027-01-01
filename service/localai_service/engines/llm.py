@@ -21,7 +21,7 @@ _FRENCH_WORDS = re.compile(
     r"je|tu|il|elle|nous|vous|ils|elles|mon|ma|mes|tes|ses|notre|votre|"
     r"qui|que|quoi|mais|où|comme|tout|tous|toute|toutes|cette|ces|aux|au|ce|se|"
     r"ne|suis|sommes|êtes|avoir|être|faire|cœur|coeur|amour|nuit|jour|vie|chanson|"
-    r"soleil|très|sans|chez|vers|entre|aussi|quand|bien|ici|là)\b"
+    r"sa|changez|mettez|ajoutez|enlevez|supprimez|remplacez|soleil|très|sans|chez|vers|entre|aussi|quand|bien|ici|là)\b"
     r"|(?:^|[\s,(])(?:l'|d'|j'|n'|s'|c'|m'|t'|qu')",
     re.IGNORECASE,
 )
@@ -182,7 +182,10 @@ _QUOTED = re.compile(r"«\s*(.+?)\s*»|“(.+?)”|\"(.+?)\"")
 TRANSLATE_SYSTEM = (
     "You translate prompts for an image model from {language} to English. Translate everything faithfully and add "
     "nothing. Name places so that they cannot be mistaken for an object: 'plateau de télévision' is 'television "
-    "studio', not 'TV set'. Copy text inside quotation marks unchanged, in its original language, inside double quotes. "
+    "studio', not 'TV set'. Always write the gender the original gives each person: 'une présentatrice' is 'a female "
+    "presenter', 'une infirmière' is 'a female nurse', 'un infirmier' is 'a male nurse', 'deux danseuses' is 'two "
+    "female dancers'. Weather surrounds people: 'sous la neige' is 'outdoors in falling snow', never "
+    "'under the snow'. Copy text inside quotation marks unchanged, in its original language, inside double quotes. "
     "Output only the translation."
 )
 
@@ -203,6 +206,8 @@ async def to_english(job: Job, text: str, languages: dict | None = None) -> str:
         return text
     out = " ".join(out.split())
     quoted = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(text)]
+    if not quoted:
+        out = out.strip('"“”').strip()  # the writer sometimes wraps its answer, and image models draw quoted text
     if not out or len(out) > 3 * len(text) + 40 or any(q not in out for q in quoted):
         return text
     return out
@@ -237,6 +242,8 @@ async def edit_instruction(job: Job, text: str) -> str:
         return ""
     out = " ".join(out.split())
     quoted = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(text)]
+    if not quoted:
+        out = out.strip('"“”').strip()  # the writer sometimes wraps its answer, and image models draw quoted text
     if not out or len(out) > 3 * len(text) + 400 or any(q not in out for q in quoted) or _HAN.search(_QUOTED.sub("", out)):
         return ""
     return out
